@@ -3,6 +3,8 @@ import { chmodSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync,
 import { join } from "path";
 import { homedir, tmpdir } from "os";
 import { fileURLToPath } from "url";
+import { spawnSync } from "child_process";
+import { claudeHookCommand } from "../hook-command.js";
 
 /**
  * CLI tests use a subprocess approach: spawn `bun run src/cli.ts` with arguments
@@ -17,6 +19,7 @@ import { fileURLToPath } from "url";
  */
 
 const CLI_PATH = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const PINNED_HOOK_COMMAND = claudeHookCommand();
 
 async function runCli(
   args: string[],
@@ -163,9 +166,57 @@ describe("cli init command", () => {
       (entry: { matcher?: unknown; hooks?: Array<{ command?: string }> }) =>
         entry.matcher === "" &&
         Array.isArray(entry.hooks) &&
-        entry.hooks.some((h) => h.command === "agentlog hook")
+        entry.hooks.some((h) => h.command === PINNED_HOOK_COMMAND)
     );
     expect(hasHook).toBe(true);
+  });
+
+  // Regression: a bare `agentlog hook` failed with "agentlog: command not found" in
+  // Claude sessions whose PATH lacked ~/.bun/bin. The registered command must run
+  // with a minimal PATH.
+  it("registers a hook command that runs without agentlog or bun on PATH", async () => {
+    const vault = join(tmpHome, "Obsidian");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+
+    await runCli(["init", vault], { HOME: tmpHome });
+
+    const settings = JSON.parse(readFileSync(join(tmpHome, ".claude", "settings.json"), "utf-8"));
+    const command: string = settings.hooks.UserPromptSubmit.at(-1).hooks[0].command;
+    expect(command).not.toBe("agentlog hook");
+
+    const result = spawnSync("/bin/sh", ["-c", command], {
+      env: { HOME: tmpHome, PATH: "/usr/bin:/bin" },
+      input: "{}",
+      encoding: "utf-8",
+    });
+    expect(result.stderr).not.toContain("command not found");
+    expect(result.stderr).not.toContain("No such file or directory");
+    expect(result.status).toBe(0);
+  });
+
+  it("replaces a PATH-dependent bare hook instead of adding a second entry", async () => {
+    const vault = join(tmpHome, "Obsidian");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+    mkdirSync(join(tmpHome, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tmpHome, ".claude", "settings.json"),
+      JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [
+            { matcher: "", hooks: [{ type: "command", command: "/Users/x/.bun/bin/agentlog hook" }] },
+          ],
+        },
+      }),
+      "utf-8"
+    );
+
+    const { exitCode } = await runCli(["init", vault], { HOME: tmpHome });
+
+    expect(exitCode).toBe(0);
+    const settings = JSON.parse(readFileSync(join(tmpHome, ".claude", "settings.json"), "utf-8"));
+    expect(settings.hooks.UserPromptSubmit).toEqual([
+      { matcher: "", hooks: [{ type: "command", command: PINNED_HOOK_COMMAND }] },
+    ]);
   });
 
   // CL7: hook registration merges with existing settings
@@ -225,7 +276,7 @@ describe("cli init command", () => {
       },
       {
         matcher: "",
-        hooks: [{ type: "command", command: "agentlog hook" }],
+        hooks: [{ type: "command", command: PINNED_HOOK_COMMAND }],
       },
     ]);
   });
@@ -742,7 +793,7 @@ describe("cli validate", () => {
       JSON.stringify({
         hooks: {
           UserPromptSubmit: [
-            { matcher: "", hooks: [{ type: "command", command: "agentlog hook" }] },
+            { matcher: "", hooks: [{ type: "command", command: PINNED_HOOK_COMMAND }] },
           ],
         },
       }),
@@ -754,6 +805,48 @@ describe("cli validate", () => {
     expect(exitCode).toBe(0);
     expect(stdout).toContain("config: ok");
     expect(stdout).toContain("hook: ok");
+  });
+
+  it("warns but passes validate when the hook still depends on PATH", async () => {
+    const vault = join(tmpHome, "Obsidian");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+    mkdirSync(join(tmpHome, ".agentlog"), { recursive: true });
+    writeFileSync(join(tmpHome, ".agentlog", "config.json"), JSON.stringify({ vault }), "utf-8");
+    mkdirSync(join(tmpHome, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tmpHome, ".claude", "settings.json"),
+      JSON.stringify({
+        hooks: { UserPromptSubmit: [{ matcher: "", hooks: [{ type: "command", command: "agentlog hook" }] }] },
+      }),
+      "utf-8"
+    );
+
+    const { stdout, exitCode } = await runCli(["validate"], { HOME: tmpHome });
+
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("hook: warn");
+    expect(stdout).toContain("agentlog init");
+  });
+
+  it("fails doctor when the hook still depends on PATH", async () => {
+    const vault = join(tmpHome, "Obsidian");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+    mkdirSync(join(tmpHome, ".agentlog"), { recursive: true });
+    writeFileSync(join(tmpHome, ".agentlog", "config.json"), JSON.stringify({ vault }), "utf-8");
+    mkdirSync(join(tmpHome, ".claude"), { recursive: true });
+    writeFileSync(
+      join(tmpHome, ".claude", "settings.json"),
+      JSON.stringify({
+        hooks: { UserPromptSubmit: [{ matcher: "", hooks: [{ type: "command", command: "agentlog hook" }] }] },
+      }),
+      "utf-8"
+    );
+
+    const { stdout, exitCode } = await runCli(["doctor"], { HOME: tmpHome });
+
+    expect(exitCode).toBe(1);
+    expect(stdout).toContain("depends on PATH");
+    expect(stdout).toContain("agentlog init");
   });
 
   it("exits 1 with config: fail when no config present", async () => {

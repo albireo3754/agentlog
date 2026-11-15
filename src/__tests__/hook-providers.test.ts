@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { claudeHookCommand, isPathDependentClaudeHookCommand } from "../hook-command.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -37,7 +38,9 @@ describe("hook provider registry", () => {
   });
 
   it("declares canonical hook commands for all supported providers", () => {
-    expect(hookProviders.claude.command).toBe("agentlog hook");
+    // Claude pins the runtime + entry by absolute path so the hook does not depend on PATH.
+    expect(hookProviders.claude.command).toBe(claudeHookCommand());
+    expect(isPathDependentClaudeHookCommand(hookProviders.claude.command)).toBe(false);
     expect(hookProviders.codex.command).toBe("agentlog hook --source codex");
     expect(hookProviders.hermes.command).toBe("agentlog hook --source hermes");
   });

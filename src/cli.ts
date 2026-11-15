@@ -818,6 +818,8 @@ async function cmdValidate(): Promise<void> {
   const hookState = inspectClaudeHookState();
   if (hookState.kind === "registered") {
     console.log(`hook: ok — ${CLAUDE_SETTINGS_PATH}`);
+  } else if (hookState.kind === "path_dependent") {
+    console.log(`hook: warn — \`${hookState.command}\` depends on PATH; run: agentlog init`);
   } else {
     const detail = hookState.kind === "unsupported" ? hookState.reason : "not registered";
     console.log(`hook: fail — ${detail}`);
