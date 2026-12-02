@@ -7,21 +7,25 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
+import { claudeHookCommand, isAgentlogClaudeHookCommand, isPathDependentClaudeHookCommand } from "./hook-command.js";
 
 export const CLAUDE_SETTINGS_PATH = join(homedir(), ".claude", "settings.json");
 
-export const HOOK_ENTRY = {
-  matcher: "",
-  hooks: [
-    {
-      type: "command",
-      command: "agentlog hook",
-    },
-  ],
-};
+export function hookEntry(command: string = claudeHookCommand()) {
+  return {
+    matcher: "",
+    hooks: [
+      {
+        type: "command",
+        command,
+      },
+    ],
+  };
+}
 
 export type ClaudeHookState =
-  | { kind: "registered" }
+  | { kind: "registered"; command: string }
+  | { kind: "path_dependent"; command: string }
   | { kind: "missing" }
   | { kind: "unsupported"; reason: string };
 
@@ -29,17 +33,22 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Returns true if the given hook entry contains an "agentlog hook" command. */
+/** Returns the AgentLog hook command in the given entry, if any. */
+function agentlogHookCommand(entry: unknown): string | null {
+  if (!isPlainObject(entry) || !Array.isArray(entry["hooks"])) return null;
+  for (const h of entry["hooks"] as unknown[]) {
+    if (!isPlainObject(h) || typeof h["command"] !== "string") continue;
+    const command = h["command"];
+    // Also accept the exact command this install would register, so a checkout
+    // whose directory is not named "agentlog" is still recognized.
+    if (isAgentlogClaudeHookCommand(command) || command === claudeHookCommand()) return command;
+  }
+  return null;
+}
+
+/** Returns true if the given hook entry contains an AgentLog hook command. */
 function isAgentlogHookEntry(entry: unknown): boolean {
-  return (
-    isPlainObject(entry) &&
-    Array.isArray((entry as Record<string, unknown>)["hooks"]) &&
-    ((entry as Record<string, unknown>)["hooks"] as unknown[]).some(
-      (h) =>
-        isPlainObject(h) &&
-        (h as Record<string, unknown>)["command"] === "agentlog hook"
-    )
-  );
+  return agentlogHookCommand(entry) !== null;
 }
 
 function readClaudeSettings(): Record<string, unknown> | null {
@@ -126,7 +135,7 @@ export function unregisterHook(): boolean {
   return true;
 }
 
-export function registerHook(): void {
+export function registerHook(command: string = claudeHookCommand()): void {
   // Ensure ~/.claude exists
   mkdirSync(join(homedir(), ".claude"), { recursive: true });
 
@@ -143,10 +152,11 @@ export function registerHook(): void {
   }
   const upsArr = hooks["UserPromptSubmit"] as unknown[];
 
-  // Replace any AgentLog-owned stale hook entry with the canonical matcher string format.
+  // Replace any AgentLog-owned stale hook entry (bare `agentlog hook`, old matcher
+  // object format, or a previous install path) with the canonical PATH-independent entry.
   hooks["UserPromptSubmit"] = [
     ...upsArr.filter((entry) => !isAgentlogHookEntry(entry)),
-    HOOK_ENTRY,
+    hookEntry(command),
   ];
 
   writeClaudeSettings(settings);
@@ -163,12 +173,18 @@ export function inspectClaudeHookState(): ClaudeHookState {
   const hooks = state.settings["hooks"] as Record<string, unknown> | undefined;
   if (!hooks || !Array.isArray(hooks["UserPromptSubmit"])) return { kind: "missing" };
 
-  return (hooks["UserPromptSubmit"] as unknown[]).some(isAgentlogHookEntry)
-    ? { kind: "registered" }
-    : { kind: "missing" };
+  for (const entry of hooks["UserPromptSubmit"] as unknown[]) {
+    const command = agentlogHookCommand(entry);
+    if (command === null) continue;
+    return isPathDependentClaudeHookCommand(command)
+      ? { kind: "path_dependent", command }
+      : { kind: "registered", command };
+  }
+  return { kind: "missing" };
 }
 
 /** Returns true if the agentlog hook is registered in ~/.claude/settings.json */
 export function isHookRegistered(): boolean {
-  return inspectClaudeHookState().kind === "registered";
+  const kind = inspectClaudeHookState().kind;
+  return kind === "registered" || kind === "path_dependent";
 }

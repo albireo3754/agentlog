@@ -62,7 +62,7 @@ After running `npx agentlog init <vault>`, the hook is registered in
         "hooks": [
           {
             "type": "command",
-            "command": "agentlog hook"
+            "command": "/Users/you/.bun/bin/bun /Users/you/.bun/install/global/node_modules/@albireo3754/agentlog/src/cli.ts hook"
           }
         ]
       }
@@ -76,6 +76,15 @@ Claude Code validates this field as a string; stale object matcher entries are
 not compatible with current Claude Code settings validation. Re-running
 `agentlog init` replaces AgentLog-owned stale hook entries with the canonical
 `"matcher": ""` entry, and `agentlog doctor` reports unsupported hook shapes.
+
+The command pins the runtime and the entry file by absolute path. Claude Code
+runs hooks through `/bin/sh` with the PATH of whatever launched the session, and
+the `agentlog` bin is a `#!/usr/bin/env bun` script, so a bare `agentlog hook`
+(or an absolute path to the bin) fails with `agentlog: command not found` or
+`env: bun: No such file or directory` when `~/.bun/bin` is not on that PATH.
+Older installs that registered the bare command are reported by
+`agentlog doctor` as depending on PATH; re-running `agentlog init` replaces the
+entry in place.
 
 ---
 
