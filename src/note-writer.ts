@@ -161,7 +161,7 @@ export function appendEntry(
   }
 
   const content = readFileSync(filePath, "utf-8");
-  const projection = splitEvents(content);
+  const projection = splitEvents(content, { keepEdited: true });
   const newContent = insertIntoAgentLogSection(projection.text, entry) + [...projection.events.values()].join("");
   writeFileSync(filePath, newContent, "utf-8");
   return { filePath, created, section: "agentlog" };

@@ -71,7 +71,7 @@ export function replayFile(vault: string, filePath: string): number {
   return withLock(`${dir}.lock`, () => {
     if (!existsSync(filePath)) return 0;
     const content = readFileSync(filePath, "utf8");
-    const existing = splitEvents(content).events;
+    const { events: existing, edited } = splitEvents(content, { keepEdited: true });
     let appended = "";
     let inserted = 0;
     for (const name of readdirSync(dir).filter(n => n.endsWith(".json")).sort()) {
@@ -81,7 +81,8 @@ export function replayFile(vault: string, filePath: string): number {
       if (parsed.text || parsed.events.size !== 1) throw new Error("Invalid AgentLog journal block");
       const [id, block] = [...parsed.events][0];
       if (existing.has(id)) {
-        if (existing.get(id) !== block) throw new Error("AgentLog event ID collision; journal preserved");
+        // A person's edit of this event wins; only an unedited mismatch is a real collision.
+        if (existing.get(id) !== block && !edited.has(id)) throw new Error("AgentLog event ID collision; journal preserved");
         continue;
       }
       existing.set(id, block); appended += block; inserted++;
@@ -97,9 +98,10 @@ export function replayFile(vault: string, filePath: string): number {
   });
 }
 
-export function replayJournal(vault: string): { inserted: number; missing: number } {
+/** One broken note never blocks the others; failures are reported as vault-relative paths. */
+export function replayJournal(vault: string): { inserted: number; missing: number; failed: string[] } {
   const root = journalRoot(vault);
-  const result = { inserted: 0, missing: 0 };
+  const result = { inserted: 0, missing: 0, failed: [] as string[] };
   if (!existsSync(root)) return result;
   for (const name of readdirSync(root)) {
     const dir = join(root, name);
@@ -111,7 +113,8 @@ export function replayJournal(vault: string): { inserted: number; missing: numbe
     const rel = relative(canonicalPath(vault), filePath);
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error("Journal target outside vault");
     if (!existsSync(filePath)) { result.missing++; continue; }
-    result.inserted += replayFile(vault, filePath);
+    try { result.inserted += replayFile(vault, filePath); }
+    catch (error) { result.failed.push(`${rel}: ${error instanceof Error ? error.message : error}`); }
   }
   return result;
 }

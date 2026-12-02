@@ -353,7 +353,7 @@ export function appendEnglishAskFeedback(
     return;
   }
   const content = existsSync(filePath) ? readFileSync(filePath, "utf-8") : "";
-  const projection = splitEvents(content);
+  const projection = splitEvents(content, { keepEdited: true });
   const next = insertFeedbackBlock(projection.text, block) + [...projection.events.values()].join("");
   writeFileSync(filePath, next, "utf-8");
 }
