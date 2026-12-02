@@ -11,7 +11,8 @@ try {
     writeFileSync(ours, result.content);
     process.exitCode = result.clean ? 0 : 1;
   } else if (mode === "replay" && args.length === 1) {
-    replayJournal(args[0]);
+    const { failed } = replayJournal(args[0]);
+    if (failed.length) throw new Error(`replay skipped ${failed.length} note(s): ${failed.join("; ")}`);
   } else throw new Error("Invalid AgentLog Git driver arguments");
 } catch (error) {
   console.error(`[agentlog] ${error}`);

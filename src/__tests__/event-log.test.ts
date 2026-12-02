@@ -180,3 +180,31 @@ it("keeps Git sync when the same vault is reinitialized through a symlink", asyn
   saveConfig({ vault: root, gitSync: true });
   expect(saveMergedConfig(alias, true).gitSync).toBe(true);
 });
+it("keeps a hand-edited event and still logs and replays around it (#68)", () => {
+  const config = { vault: root, plain: true, gitSync: true };
+  const { filePath } = appendEntry(config, { ...entry, prompt: "fixed interview/old/README.md" }, date);
+  const edited = readFileSync(filePath, "utf8").replace("interview/old/README.md", "Projects/new/README.md");
+  writeFileSync(filePath, edited);
+  expect(() => splitEvents(edited)).toThrow("edited");
+  expect(replayJournal(root)).toEqual({ inserted: 0, missing: 0, failed: [] });
+  appendEntry(config, { ...entry, prompt: "next prompt" }, date);
+  const after = readFileSync(filePath, "utf8");
+  expect(after.startsWith(edited)).toBe(true);
+  expect(after).not.toContain("interview/old/README.md");
+  expect(splitEvents(after, { keepEdited: true }).events.size).toBe(2);
+  expect(splitEvents(after, { keepEdited: true }).edited.size).toBe(1);
+  // Git merge stays strict: an edited event is never silently unioned.
+  expect(mergeNotes("# Daily\n", edited, "# Daily\n").clean).toBe(false);
+});
+it("replays every other note when one note cannot be replayed (#68)", () => {
+  const config = { vault: root, plain: true, gitSync: true };
+  const broken = appendEntry(config, entry, date).filePath;
+  const healthy = appendEntry(config, entry, new Date(2026, 9, 8, 12)).filePath;
+  writeFileSync(broken, "# Daily\n<!-- agentlog:event:v1 stray -->\n");
+  writeFileSync(healthy, "# Daily\n");
+  const result = replayJournal(root);
+  expect(result.inserted).toBe(1);
+  expect(result.failed).toHaveLength(1);
+  expect(result.failed[0]).toContain("Malformed AgentLog event block");
+  expect(splitEvents(readFileSync(healthy, "utf8")).events.size).toBe(1);
+});

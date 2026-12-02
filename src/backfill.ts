@@ -231,7 +231,7 @@ export function runBackfill(config: AgentLogConfig, options: BackfillOptions = {
   let skipped = 0;
 
   const content = filePath && existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
-  const projection = config.gitSync ? splitEvents(content) : { text: "", events: new Map<string, string>() };
+  const projection = config.gitSync ? splitEvents(content, { keepEdited: true }) : { text: "", events: new Map<string, string>() };
   // Stable transcript records must never stand in for another occurrence with the same body.
   const liveBlocks = [...projection.events].filter(([id]) => /_[a-f0-9-]{36}$/.test(id)).map(([, block]) => block).join("");
   const remaining = new Map<string, number>();

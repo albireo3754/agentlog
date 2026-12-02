@@ -1106,7 +1106,9 @@ gitSync.command("replay")
   .action(() => {
     const config = loadConfig();
     if (!config) throw new Error("Run agentlog init first");
-    console.log(JSON.stringify(replayJournal(config.vault)));
+    const result = replayJournal(config.vault);
+    console.log(JSON.stringify(result));
+    if (result.failed.length) process.exitCode = 1;
   });
 
 program

@@ -30,16 +30,25 @@ export function eventBlock(entry: LogEntry, date: Date, body?: string): string {
   return `\n${START}${key} ${digest(safeText)} -->\n${safeText}\n${END}\n`;
 }
 
-export function splitEvents(content: string): { text: string; events: Map<string, string> } {
+/**
+ * `keepEdited`: a block whose body no longer matches its hash was edited by a person
+ * (e.g. a path correction). Writers keep it verbatim and report its ID in `edited`;
+ * Git merge leaves it strict so an edit is never silently unioned.
+ */
+export function splitEvents(content: string, { keepEdited = false } = {}): { text: string; events: Map<string, string>; edited: Set<string> } {
   const events = new Map<string, string>();
+  const edited = new Set<string>();
   const text = content.replace(/\n<!-- agentlog:event:v1 ([\w:.-]+) ([a-f0-9]{64}) -->\n([\s\S]*?)\n<!-- \/agentlog:event:v1 -->\n/g, (block, id, hash, body) => {
-    if (digest(body) !== hash) throw new Error("An immutable AgentLog event was edited");
+    if (digest(body) !== hash) {
+      if (!keepEdited) throw new Error("An immutable AgentLog event was edited");
+      edited.add(id);
+    }
     if (events.has(id) && events.get(id) !== block) throw new Error("AgentLog event ID collision");
     events.set(id, block);
     return "";
   });
   if (/^<!-- \/?agentlog:event:/m.test(text)) throw new Error("Malformed AgentLog event block");
-  return { text, events };
+  return { text, events, edited };
 }
 
 function mergeText(base: string, ours: string, theirs: string): { content: string; clean: boolean } {
