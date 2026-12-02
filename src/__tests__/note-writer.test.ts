@@ -746,3 +746,40 @@ describe("appendEntry — plain mode", () => {
     expect(content).toContain("- 10:53 추가 항목");
   });
 });
+
+describe("missing Daily Note without the Obsidian CLI (#72)", () => {
+  const originalBin = process.env.OBSIDIAN_BIN;
+  const originalConfig = process.env.AGENTLOG_CONFIG_DIR;
+  let vault: string;
+  beforeEach(() => {
+    process.env.OBSIDIAN_BIN = "/nonexistent/obsidian";
+    vault = makeTmpDir();
+    process.env.AGENTLOG_CONFIG_DIR = join(vault, "state");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+    mkdirSync(join(vault, "tpl"), { recursive: true });
+    writeFileSync(join(vault, ".obsidian", "daily-notes.json"), JSON.stringify({ folder: "Daily", format: "YYYY-MM-DD-ddd", template: "tpl/Daily" }));
+    writeFileSync(join(vault, "tpl", "Daily.md"), "# {{title}}\n\n## One Thing\n>\n");
+  });
+  afterEach(() => {
+    if (originalBin === undefined) delete process.env.OBSIDIAN_BIN; else process.env.OBSIDIAN_BIN = originalBin;
+    if (originalConfig === undefined) delete process.env.AGENTLOG_CONFIG_DIR; else process.env.AGENTLOG_CONFIG_DIR = originalConfig;
+    rmSync(vault, { recursive: true, force: true });
+  });
+
+  for (const gitSync of [false, true]) {
+    it(`creates today's note from the vault template (gitSync=${gitSync})`, () => {
+      const now = new Date();
+      const result = appendEntry({ vault, gitSync }, makeEntry({ prompt: "오늘 첫 프롬프트" }), now);
+      expect(result.created).toBe(true);
+      const content = readFileSync(result.filePath, "utf-8");
+      expect(content.startsWith(`# ${result.filePath.split("/").pop()!.replace(/\.md$/, "")}\n\n## One Thing`)).toBe(true);
+      expect(content).toContain("오늘 첫 프롬프트");
+    });
+  }
+
+  it("never recreates a past day's note", () => {
+    const past = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    expect(() => appendEntry({ vault }, makeEntry(), past)).toThrow();
+    expect(existsSync(dailyNotePath({ vault }, past)!)).toBe(false);
+  });
+});
