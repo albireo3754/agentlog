@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
-import { join, dirname, resolve, relative, isAbsolute, sep } from "path";
+import { join, dirname, basename, resolve, relative, isAbsolute, sep } from "path";
 import type { AgentLogConfig, LogEntry, WriteResult } from "./types.js";
 import {
   KO_DAYS,
@@ -18,6 +18,7 @@ import { captureEvent, replayFile } from "./event-journal.js";
 type DailyNotesConfig = {
   folder?: string;
   format?: string;
+  template?: string;
 };
 
 const FORMAT_TOKEN_RE = /YYYY|YY|MM|M|DD|D|dddd|ddd|dd|d/g;
@@ -85,6 +86,32 @@ function vaultDailyPath(vault: string, date: Date): string | null {
   }
 }
 
+/**
+ * Obsidian CLI first. When the CLI is off or unreachable, create only *today's* note
+ * from the vault's Daily Notes template (an archived or past day is never recreated).
+ * `wx` never overwrites a note that appeared meanwhile.
+ */
+function ensureObsidianDailyNote(vault: string, filePath: string, date: Date, now = new Date()): boolean {
+  if (cliEnsureDailyNoteExists()) return existsSync(filePath);
+  if (date.toDateString() !== now.toDateString()) return false;
+  let template = "";
+  try {
+    const cfg = JSON.parse(readFileSync(join(vault, ".obsidian", "daily-notes.json"), "utf-8")) as DailyNotesConfig;
+    const name = typeof cfg.template === "string" ? cfg.template.trim() : "";
+    const path = name ? safeVaultJoin(vault, name.endsWith(".md") ? name : `${name}.md`) : null;
+    if (path && existsSync(path)) template = readFileSync(path, "utf-8");
+  } catch { /* no Daily Notes config or template: start from an empty note */ }
+  const title = basename(filePath, ".md");
+  template = template
+    .replace(/\{\{\s*title\s*\}\}/g, title)
+    .replace(/\{\{\s*date\s*\}\}/g, `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`)
+    .replace(/\{\{\s*time\s*\}\}/g, `${pad2(date.getHours())}:${pad2(date.getMinutes())}`);
+  mkdirSync(dirname(filePath), { recursive: true });
+  try { writeFileSync(filePath, template, { flag: "wx" }); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+  return true;
+}
+
 /** Zero-pads a number to 2 digits. */
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -138,7 +165,7 @@ export function appendEntry(
         mkdirSync(dirname(filePath), { recursive: true });
         try { writeFileSync(filePath, `# ${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}\n`, { flag: "wx" }); }
         catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
-      } else if (!cliEnsureDailyNoteExists() || !existsSync(filePath)) {
+      } else if (!ensureObsidianDailyNote(config.vault, filePath, date)) {
         throw new Error("Event saved to journal; Daily Note is missing. Create it, then run agentlog git-sync replay.");
       }
     }
@@ -152,11 +179,8 @@ export function appendEntry(
 
   const created = !existsSync(filePath);
   if (created) {
-    if (!cliEnsureDailyNoteExists()) {
-      throw new Error("Daily Note is missing and Obsidian CLI could not create it.");
-    }
-    if (!existsSync(filePath)) {
-      throw new Error("Daily Note is missing after Obsidian CLI bootstrap.");
+    if (!ensureObsidianDailyNote(config.vault, filePath, date)) {
+      throw new Error("Daily Note is missing and could not be created (Obsidian CLI off and not today's note).");
     }
   }
 
