@@ -939,3 +939,56 @@ it("exposes Git sync install, uninstall, and replay in the machine-readable sche
   expect(schema.subcommands.map((command: { name: string }) => command.name)).toEqual(["install", "uninstall", "replay"]);
   expect(schema.subcommands[0].options[0].flags).toBe("--no-replay-hook");
 });
+
+describe("cli prompt index", () => {
+  let tmpHome: string;
+
+  beforeEach(() => {
+    tmpHome = makeTmpHome();
+  });
+
+  afterEach(() => {
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it("indexes, searches and shows prompts from the user's home", async () => {
+    const project = join(tmpHome, ".claude", "projects", "-work");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "s1.jsonl"), JSON.stringify({
+      type: "user", uuid: "u1", sessionId: "s1", cwd: "/work", timestamp: "2026-12-04T01:00:00.000Z",
+      entrypoint: "cli", message: { role: "user", content: "릴스 썸네일 다시 만들어" },
+    }) + "\n");
+
+    const search = await runCli(["search", "썸네일", "--format", "json"], { HOME: tmpHome });
+    expect(search.exitCode).toBe(0);
+    const [hit] = JSON.parse(search.stdout).data;
+    expect(hit).toMatchObject({ engine: "claude", launcher: "terminal", kind: "human", text: "릴스 썸네일 다시 만들어" });
+    expect(existsSync(join(tmpHome, ".agentlog", "prompts.db"))).toBe(true);
+
+    const show = await runCli(["show", hit.id.slice(0, 8)], { HOME: tmpHome });
+    expect(show.exitCode).toBe(0);
+    expect(show.stdout).toContain("launcher: terminal");
+    expect(show.stdout).toContain("릴스 썸네일 다시 만들어");
+
+    const missing = await runCli(["show", "zzzz"], { HOME: tmpHome });
+    expect(missing.exitCode).toBe(1);
+
+    const schema = await runCli(["schema", "search"], { HOME: tmpHome });
+    expect(JSON.parse(schema.stdout).data.options.map((o: { flags: string }) => o.flags)).toContain("--via <names>");
+  });
+
+  it("keeps the prompt archive when uninstalling", async () => {
+    const vault = join(tmpHome, "Obsidian");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+    mkdirSync(join(tmpHome, ".agentlog"), { recursive: true });
+    writeFileSync(join(tmpHome, ".agentlog", "config.json"), JSON.stringify({ vault }), "utf-8");
+    writeFileSync(join(tmpHome, ".agentlog", "prompts.db"), "archive", "utf-8");
+
+    const { stdout, exitCode } = await runCli(["uninstall", "-y"], { HOME: tmpHome });
+
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("Captured data retained");
+    expect(existsSync(join(tmpHome, ".agentlog", "prompts.db"))).toBe(true);
+    expect(existsSync(join(tmpHome, ".agentlog", "config.json"))).toBe(false);
+  });
+});

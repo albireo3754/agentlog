@@ -24,6 +24,7 @@ src/
   obsidian-cli.ts     # Obsidian CLI 연동 (daily note 경로)
   types.ts            # 공용 타입
   schema/             # zod 스키마
+  prompt-index/       # 하네스 원본 로그 → ~/.agentlog/prompts.db 인덱스와 search/show/index 명령
   __tests__/          # 단위 테스트
 
 docs/
@@ -205,6 +206,24 @@ agentlog backfill
 agentlog backfill 2026-06-19 --source codex
 agentlog backfill --dry-run --format json
 ```
+
+### `agentlog search [terms...] [--via <names>] [--kind <kinds>|all] [--cwd <text>] [--since <when>] [--limit n] [--full] [--no-index] [--format text|json]`
+
+Searches the full text of past prompts. Before searching it runs the same incremental index as `agentlog index` (skip with `--no-index`). All terms must appear; terms of three or more characters use the FTS5 trigram index, shorter ones (common in Korean) use substring match.
+
+- `--via` matches engine (`claude`, `codex`, `gemini`) or launcher (`terminal`, `paseo`, `herdr`, `openbot`, `desktop`, `sdk`).
+- `--kind` defaults to `human,command`; `agent` (relayed by Paseo/Herdr/OpenBot or subagent notices) and `routine` (heartbeats, OpenBot routines) need `--kind all` or an explicit kind.
+- JSON output: `{ "status": "success", "data": [{ id, engine, launcher, kind, sessionId, cwd, label, ts, text, origin }] }`.
+
+### `agentlog show <id> [--format text|json]`
+
+Prints one prompt in full. `id` may be a unique prefix. Exits 1 when no prompt or more than one prompt matches.
+
+### `agentlog index [--source claude,codex,gemini,openbot] [--format text|json]`
+
+Reads each harness's own store read-only and appends new prompts to `~/.agentlog/prompts.db` (`AGENTLOG_PROMPTS_DB` overrides). Claude/agy JSONL files are read from a saved byte offset, Codex and OpenBot from a saved timestamp. Paseo is not a source: its prompts are already in the Claude/Codex/agy logs and are labelled by joining `~/.paseo/agents/**/*.json` session ids. Herdr is labelled from its `<hc …>` relay wrapper. OpenBot-launched Claude/Codex sessions are skipped in favour of `openbot.db`.
+
+The database is the only copy of prompts whose Claude transcripts have expired, so text rule changes bump `CLASSIFIER_VERSION` and re-label stored rows instead of rebuilding from sources, and `uninstall` keeps the file.
 
 ### `agentlog uninstall [-y] [--codex | --all]`
 

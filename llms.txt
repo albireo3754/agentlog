@@ -56,6 +56,17 @@ agentlog uninstall [-y] [--codex|--all]
     --all      Remove both integrations + delete ~/.agentlog/
     -y         Skip confirmation prompt
 
+agentlog search [terms...] [--via <names>] [--kind human,command|all] [--cwd <text>] [--since 7d|YYYY-MM-DD] [--limit n] [--full] [--no-index] [--format json]
+    Search the full text of past prompts across Claude, Codex, agy (gemini) and OpenBot.
+    Indexes new prompts first. --via matches engine (claude, codex, gemini) or launcher
+    (terminal, paseo, herdr, openbot, desktop, sdk). Default kinds: human,command.
+
+agentlog show <id> [--format json]
+    Print one indexed prompt (id or unique prefix from search) in full.
+
+agentlog index [--source claude,codex,gemini,openbot] [--format json]
+    Incrementally index prompts into ~/.agentlog/prompts.db; print per-source counts.
+
 agentlog version
     Print version. Dev builds also show channel and commit.
 

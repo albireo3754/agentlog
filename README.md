@@ -140,6 +140,27 @@ agentlog backfill --source codex --dry-run --format json
 
 Backfill scans `~/.codex/sessions/YYYY/MM/DD/*.jsonl` and top-level `~/.claude/projects/**/*.jsonl`, extracts user prompts only, skips subagent/tool-result noise, and appends entries that are not already present in the target Daily Note.
 
+### Search Every Prompt You Sent
+
+The Daily Note keeps a one-line summary. To find a past command in full, AgentLog also indexes the logs each agent CLI already keeps, so prompts sent through any harness are searchable without extra hooks:
+
+```bash
+agentlog search 썸네일 릴스              # all words must appear; indexes new prompts first
+agentlog search --kind command goal     # slash commands such as /goal
+agentlog search --via paseo --since 7d  # filter by engine or launcher
+agentlog show 3af1ad54                  # full text of one result
+agentlog index                          # index only, with per-source counts
+```
+
+| Read from | Engine | Launcher label |
+|-----------|--------|----------------|
+| `~/.claude/projects/**/*.jsonl` (+ `~/.claude/history.jsonl` for sessions whose transcript expired) | `claude` | `terminal`, `desktop`, `sdk`, `paseo` (joined via `~/.paseo/agents`) |
+| `~/.codex/thread_history_1.sqlite` + `state_5.sqlite` | `codex` | `terminal`, `desktop`, `sdk`, `paseo` |
+| `~/.gemini/antigravity-cli/history.jsonl` (agy) | `gemini` | `terminal`, `paseo` |
+| OpenBot `openbot.db` | provider of the agent | `openbot` (agent name as label) |
+
+Prompts relayed by Herdr (`<hc …>`), Paseo agent messages, subagent notifications, and scheduled ticks are kept but labelled `agent` or `routine`; search shows `human` and `command` by default (`--kind all` for everything). Sources are opened read-only. The index lives in `~/.agentlog/prompts.db` (override with `AGENTLOG_PROMPTS_DB`); it is incremental and keeps prompts after Claude Code deletes old transcripts, so `uninstall` leaves it in place.
+
 ### How It Works
 
 1. Claude Code/Codex fires `UserPromptSubmit`, or Hermes fires `pre_llm_call`
@@ -200,6 +221,9 @@ Current CLI:
 | `agentlog init [vault] [--plain] [--claude\|--codex\|--hermes\|--all]` | Configure vault and install integrations. `--claude` (default): Claude hook, `--codex`: Codex hook, `--hermes`: Hermes shell hook config, `--all`: Claude+Codex |
 | `agentlog detect` | List detected Obsidian vaults and CLI status |
 | `agentlog backfill [date] [--source all\|claude\|codex] [--dry-run] [--format text\|json]` | Scan local Claude/Codex session JSONL files and append missing prompts to the Daily Note |
+| `agentlog search [terms...] [--via <names>] [--kind <kinds>\|all] [--cwd <text>] [--since 7d\|YYYY-MM-DD] [--limit n] [--full] [--no-index] [--format text\|json]` | Search full prompt text from Claude, Codex, agy and OpenBot (indexes new prompts first) |
+| `agentlog show <id> [--format text\|json]` | Print one indexed prompt in full |
+| `agentlog index [--source claude,codex,gemini,openbot] [--format text\|json]` | Index prompts into `~/.agentlog/prompts.db` and print per-source counts |
 | `agentlog init --hermes [--hermes-profile <name>...] [--hermes-all-profiles] <vault>` | Write Hermes `pre_llm_call` shell-hook config and record profile metadata |
 | `agentlog codex-debug <prompt>` | Run `codex exec "<prompt>"` with Codex hook auto-registered |
 | `agentlog doctor` | Run health checks for the binary, vault, Claude hook registration/format, and Obsidian CLI. Also checks Codex/Hermes hook status if configured |
