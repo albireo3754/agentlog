@@ -58,6 +58,8 @@ import {
 import { uninstallLegacyCodexNotify } from "./hook-providers/codex.js";
 import { resolveHermesConfigTargets } from "./hermes-config.js";
 import { Command } from "commander";
+import { cmdIndex, cmdSearch, cmdShow, type IndexCommandOptions, type SearchCommandOptions } from "./prompt-index/commands.js";
+import { defaultDbPath } from "./prompt-index/store.js";
 
 interface HermesCliOptions {
   hermesProfile?: string[];
@@ -245,9 +247,11 @@ function uninstallClaude(configDirPath: string): void {
   const config = loadConfig();
   if (config?.gitSync) uninstallGitSync(config.vault);
   if (existsSync(configDirPath)) {
-    if (existsSync(join(configDirPath, "journal"))) {
+    const retained = [join(configDirPath, "journal"), join(configDirPath, "prompts.db"), defaultDbPath()]
+      .filter((path, i, all) => all.indexOf(path) === i && existsSync(path));
+    if (retained.length > 0) {
       rmSync(join(configDirPath, "config.json"), { force: true });
-      console.log(`Captured journal retained: ${join(configDirPath, "journal")}`);
+      for (const path of retained) console.log(`Captured data retained: ${path}`);
     } else rmSync(configDirPath, { recursive: true, force: true });
     console.log(`Config removed: ${configDirPath}`);
   } else {
@@ -860,6 +864,38 @@ const SCHEMA_DATA = {
       ],
     },
     {
+      name: "index",
+      description: "Index full prompt text from Claude, Codex, agy and OpenBot logs into ~/.agentlog/prompts.db",
+      arguments: [],
+      options: [
+        { flags: "--source <sources>", description: "Comma-separated sources: claude, codex, gemini, openbot (default: all)" },
+        { flags: "--format <format>", description: "Output format: text or json" },
+      ],
+    },
+    {
+      name: "search",
+      description: "Search indexed prompts across harnesses (indexes new prompts first)",
+      arguments: [{ name: "terms", description: "Words that must all appear (2-char words use substring match)", required: false }],
+      options: [
+        { flags: "--via <names>", description: "Engine or launcher: claude, codex, gemini, terminal, paseo, herdr, openbot, desktop, sdk" },
+        { flags: "--kind <kinds>", description: "human, command, agent, routine, or all (default: human,command)" },
+        { flags: "--cwd <text>", description: "Only prompts whose working directory contains this text" },
+        { flags: "--since <when>", description: "7d, 12h, 2w or YYYY-MM-DD" },
+        { flags: "--limit <n>", description: "Maximum results (default 20)" },
+        { flags: "--full", description: "Print full prompt text" },
+        { flags: "--no-index", description: "Skip the incremental index before searching" },
+        { flags: "--format <format>", description: "Output format: text or json" },
+      ],
+    },
+    {
+      name: "show",
+      description: "Print one indexed prompt in full",
+      arguments: [{ name: "id", description: "Prompt id or unique prefix from search", required: true }],
+      options: [
+        { flags: "--format <format>", description: "Output format: text or json" },
+      ],
+    },
+    {
       name: "doctor",
       description: "Check installation health",
       arguments: [],
@@ -1078,6 +1114,38 @@ program
   .option("--format <format>", "Output format: text or json", "text")
   .action(async (date: string | undefined, opts: { source: BackfillSource; dryRun: boolean; format: string }) => {
     await cmdBackfill(date, opts);
+  });
+
+program
+  .command("index")
+  .description("Index full prompt text from Claude, Codex, agy and OpenBot logs into ~/.agentlog/prompts.db")
+  .option("--source <sources>", "Comma-separated sources: claude, codex, gemini, openbot (default: all)")
+  .option("--format <format>", "Output format: text or json", "text")
+  .action((opts: IndexCommandOptions) => {
+    cmdIndex(opts);
+  });
+
+program
+  .command("search [terms...]")
+  .description("Search indexed prompts across harnesses (indexes new prompts first)")
+  .option("--via <names>", "Engine or launcher: claude, codex, gemini, terminal, paseo, herdr, openbot, desktop, sdk")
+  .option("--kind <kinds>", "human, command, agent, routine, or all", "human,command")
+  .option("--cwd <text>", "Only prompts whose working directory contains this text")
+  .option("--since <when>", "7d, 12h, 2w or YYYY-MM-DD")
+  .option("--limit <n>", "Maximum results", "20")
+  .option("--full", "Print full prompt text", false)
+  .option("--no-index", "Skip the incremental index before searching")
+  .option("--format <format>", "Output format: text or json", "text")
+  .action((terms: string[], opts: SearchCommandOptions) => {
+    cmdSearch(terms, opts);
+  });
+
+program
+  .command("show <id>")
+  .description("Print one indexed prompt in full")
+  .option("--format <format>", "Output format: text or json", "text")
+  .action((id: string, opts: { format: string }) => {
+    cmdShow(id, opts);
   });
 
 const gitSync = program.command("git-sync").description("Preserve Daily Note events across Git sync");
