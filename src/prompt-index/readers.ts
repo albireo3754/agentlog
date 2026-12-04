@@ -10,7 +10,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { basename, join } from "path";
 import { homedir } from "os";
 import { classifyText, isInjectedPart, type Engine, type Launcher, type PromptKind } from "./classify.js";
-import { openDb } from "./sqlite.js";
+import { openDb, type Db } from "./sqlite.js";
 import type { PromptRecord, PromptStore } from "./store.js";
 
 export interface SourceHomes {
@@ -62,10 +62,21 @@ export function loadPaseoAgents(paseoHome: string): Map<string, PaseoAgent> {
   if (!existsSync(root)) return map;
   for (const dir of readdirSync(root)) {
     const path = join(root, dir);
-    if (!statSync(path).isDirectory()) continue;
-    for (const name of readdirSync(path)) {
+    let names: string[];
+    try {
+      if (!statSync(path).isDirectory()) continue;
+      names = readdirSync(path);
+    } catch {
+      continue; // broken link or vanished directory: labels only, never fatal
+    }
+    for (const name of names) {
       if (!name.endsWith(".json")) continue;
-      const agent = parseJson(readFileSync(join(path, name), "utf8"));
+      let agent: Raw | undefined;
+      try {
+        agent = parseJson(readFileSync(join(path, name), "utf8"));
+      } catch {
+        continue;
+      }
       if (!agent) continue;
       const info: PaseoAgent = { agentId: str(agent["id"]) ?? basename(name, ".json"), title: str(agent["title"]) };
       for (const holder of [agent["persistence"], agent["runtimeInfo"]]) {
@@ -102,13 +113,29 @@ export function readNewLines(path: string, offset: number): { lines: string[]; n
         carry = data;
         continue;
       }
-      lines.push(...data.subarray(0, lastNewline).toString("utf8").split("\n"));
+      for (const line of data.subarray(0, lastNewline).toString("utf8").split("\n")) lines.push(line);
       carry = data.subarray(lastNewline + 1);
     }
-    return { lines: lines.filter(Boolean), next: size - carry.length };
+    return { lines: lines.filter(Boolean), next: position - carry.length };
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Byte-offset cursor that also remembers the file's inode, so a file replaced at the same
+ * path (rotation, rewrite) is read again from the start instead of from a stale offset.
+ */
+export function readFileCursor(store: PromptStore, key: string, path: string): { lines: string[]; commit: () => void; changed: boolean } {
+  const ino = String(statSync(path).ino);
+  const saved = parseJson(store.getCursor(key) ?? "");
+  const offset = saved && String(saved["ino"]) === ino ? Number(saved["offset"]) || 0 : 0;
+  const { lines, next } = readNewLines(path, offset);
+  return {
+    lines,
+    changed: next !== offset,
+    commit: () => store.setCursor(key, JSON.stringify({ ino, offset: next })),
+  };
 }
 
 function walkJsonl(root: string, skipDir: (name: string) => boolean): string[] {
@@ -119,7 +146,12 @@ function walkJsonl(root: string, skipDir: (name: string) => boolean): string[] {
     const dir = stack.pop()!;
     for (const name of readdirSync(dir)) {
       const path = join(dir, name);
-      const st = statSync(path);
+      let st;
+      try {
+        st = statSync(path);
+      } catch {
+        continue; // removed by transcript cleanup between readdir and stat
+      }
       if (st.isDirectory()) {
         if (!skipDir(name)) stack.push(path);
       } else if (name.endsWith(".jsonl")) out.push(path);
@@ -128,8 +160,9 @@ function walkJsonl(root: string, skipDir: (name: string) => boolean): string[] {
   return out;
 }
 
+/** OpenBot agent workspaces; used only when an old record lacks `entrypoint`. */
 function isOpenBotWorkspace(cwd: string): boolean {
-  return /[\\/]OpenBot[\\/](Agents|Shared)[\\/]/.test(cwd);
+  return /[\\/]OpenBot[\\/]Agents[\\/]agent-/.test(cwd);
 }
 
 /** Pull the user's own words out of a Claude `message.content`; null for tool results. */
@@ -194,10 +227,15 @@ export function indexClaudeSessions(store: PromptStore, homes: SourceHomes, pase
   let inserted = 0;
   for (const file of files) {
     sessions.add(basename(file, ".jsonl"));
-    const key = `claude-jsonl:${file}`;
-    const offset = Number(store.getCursor(key) ?? 0);
-    const { lines, next } = readNewLines(file, offset);
-    if (next === offset) continue;
+    let cursor: ReturnType<typeof readFileCursor>;
+    try {
+      cursor = readFileCursor(store, `claude-jsonl:${file}`, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; // expired mid-scan
+      throw error;
+    }
+    const { lines } = cursor;
+    if (!cursor.changed) continue;
     scanned++;
     for (const text of lines) {
       if (!text.includes('"type":"user"')) continue;
@@ -208,30 +246,43 @@ export function indexClaudeSessions(store: PromptStore, homes: SourceHomes, pase
       const record = claudeRecord(line, paseo);
       if (record && store.insert(record)) inserted++;
     }
-    store.setCursor(key, String(next));
+    cursor.commit();
   }
   return { scanned, inserted, sessions };
 }
 
-/** Replace `[Pasted text #N +M lines]` placeholders with the pasted content when stored. */
-export function expandPastes(display: string, pasted: unknown): string {
+/**
+ * Replace `[Pasted text #N +M lines]` placeholders with the pasted content: inline `content`,
+ * or `~/.claude/paste-cache/<contentHash>.txt` when only the hash was kept.
+ */
+export function expandPastes(display: string, pasted: unknown, pasteCacheDir?: string): string {
   if (!pasted || typeof pasted !== "object") return display;
   return display.replace(/\[Pasted text #(\d+)[^\]]*\]/g, (match, n: string) => {
     const entry = (pasted as Record<string, Raw>)[n];
-    return typeof entry?.["content"] === "string" ? (entry["content"] as string) : match;
+    if (typeof entry?.["content"] === "string") return entry["content"] as string;
+    const hash = str(entry?.["contentHash"]);
+    if (hash && pasteCacheDir && /^[\w-]+$/.test(hash)) {
+      try {
+        return readFileSync(join(pasteCacheDir, `${hash}.txt`), "utf8");
+      } catch {
+        return match;
+      }
+    }
+    return match;
   });
 }
 
 /**
  * `~/.claude/history.jsonl` outlives session files (they expire after ~30 days).
- * Only sessions whose transcript we never saw are taken from it.
+ * A prompt is taken from it only when its session has no transcript on disk now and the
+ * prompt itself was not already indexed from that transcript earlier.
  */
-export function indexClaudeHistory(store: PromptStore, homes: SourceHomes, liveSessions: Set<string>): ReaderResult {
+export function indexClaudeHistory(store: PromptStore, homes: SourceHomes, liveSessions: Set<string>, paseo: Map<string, PaseoAgent> = new Map()): ReaderResult {
   const file = join(homes.claudeHome, "history.jsonl");
   if (!existsSync(file)) return { scanned: 0, inserted: 0, note: "no history.jsonl" };
-  const key = "claude-history";
-  const offset = Number(store.getCursor(key) ?? 0);
-  const { lines, next } = readNewLines(file, offset);
+  const cursor = readFileCursor(store, "claude-history", file);
+  const { lines } = cursor;
+  const pasteCache = join(homes.claudeHome, "paste-cache");
   let inserted = 0;
   for (const text of lines) {
     const line = parseJson(text);
@@ -239,17 +290,20 @@ export function indexClaudeHistory(store: PromptStore, homes: SourceHomes, liveS
     const display = str(line?.["display"]);
     const ts = Number(line?.["timestamp"]);
     if (!line || !sessionId || !display || !Number.isFinite(ts)) continue;
-    if (liveSessions.has(sessionId) || store.hasSession("claude", sessionId, "claude-jsonl")) continue;
+    if (liveSessions.has(sessionId)) continue; // the transcript is authoritative and was just read
     const cwd = str(line["project"]) ?? "";
     if (isOpenBotWorkspace(cwd)) continue;
-    const classified = classifyText(expandPastes(display, line["pastedContents"]));
+    const classified = classifyText(expandPastes(display, line["pastedContents"], pasteCache));
     if (!classified) continue;
+    if (store.hasNearbyPrompt("claude", sessionId, "claude-jsonl", ts, classified.text)) continue;
+    const pa = paseo.get(sessionId);
     const record: PromptRecord = {
       engine: "claude",
-      launcher: classified.launcher ?? "terminal",
+      launcher: classified.launcher ?? (pa ? "paseo" : "terminal"),
       kind: classified.kind,
       sessionId,
       cwd,
+      label: pa?.title,
       ts,
       text: classified.text,
       origin: "claude-history",
@@ -257,8 +311,19 @@ export function indexClaudeHistory(store: PromptStore, homes: SourceHomes, liveS
     };
     if (store.insert(record)) inserted++;
   }
-  store.setCursor(key, String(next));
+  cursor.commit();
   return { scanned: lines.length, inserted };
+}
+
+/**
+ * Resume point for a source table by rowid, not timestamp: rows can be inserted late with an
+ * older timestamp (backfills, delayed writes) and must still be read. When the table was
+ * rebuilt and its rowids shrank, read it again from the start and rely on id dedupe.
+ */
+function rowidCursor(store: PromptStore, db: Db, table: string, key: string): number {
+  const since = Number(store.getCursor(key) ?? 0) || 0;
+  const max = Number(db.prepare(`SELECT COALESCE(MAX(rowid), 0) AS m FROM ${table}`).get()?.["m"] ?? 0);
+  return max < since ? 0 : since;
 }
 
 interface CodexThread {
@@ -302,20 +367,22 @@ export function indexCodex(store: PromptStore, homes: SourceHomes, paseo: Map<st
     }
   }
 
-  const key = "codex-db";
-  const since = Number(store.getCursor(key) ?? 0);
+  const key = "codex-rowid";
   const history = openDb(historyPath, { readonly: true });
   let scanned = 0;
   let inserted = 0;
-  let maxSeen = since;
+  let since = 0;
+  let maxSeen = 0;
   try {
+    since = rowidCursor(store, history, "thread_items", key);
+    maxSeen = since;
     const rows = history.prepare(
-      "SELECT thread_id, item_id, created_at_ms, item_json FROM thread_items WHERE item_type = 'userMessage' AND created_at_ms >= ? ORDER BY created_at_ms"
+      "SELECT rowid AS rid, thread_id, turn_id, item_id, created_at_ms, item_json FROM thread_items WHERE rowid > ? AND item_type = 'userMessage' ORDER BY rowid"
     ).all(since);
     for (const row of rows) {
       scanned++;
+      maxSeen = Math.max(maxSeen, Number(row["rid"]));
       const ts = Number(row["created_at_ms"]);
-      if (ts > maxSeen) maxSeen = ts;
       const threadId = String(row["thread_id"]);
       const thread = threads.get(threadId);
       if (thread) {
@@ -342,7 +409,8 @@ export function indexCodex(store: PromptStore, homes: SourceHomes, paseo: Map<st
         ts,
         text: classified.text,
         origin: "codex-db",
-        sourceKey: String(row["item_id"]),
+        // item ids restart per thread ("item-1"); the source primary key is all three.
+        sourceKey: `${row["thread_id"]}:${row["turn_id"]}:${row["item_id"]}`,
       };
       if (store.insert(record)) inserted++;
     }
@@ -357,9 +425,8 @@ export function indexCodex(store: PromptStore, homes: SourceHomes, paseo: Map<st
 export function indexGemini(store: PromptStore, homes: SourceHomes, paseo: Map<string, PaseoAgent>): ReaderResult {
   const file = join(homes.geminiHome, "antigravity-cli", "history.jsonl");
   if (!existsSync(file)) return { scanned: 0, inserted: 0, note: "no antigravity-cli/history.jsonl" };
-  const key = "gemini-history";
-  const offset = Number(store.getCursor(key) ?? 0);
-  const { lines, next } = readNewLines(file, offset);
+  const cursor = readFileCursor(store, "gemini-history", file);
+  const { lines } = cursor;
   let inserted = 0;
   for (const text of lines) {
     const line = parseJson(text);
@@ -384,7 +451,7 @@ export function indexGemini(store: PromptStore, homes: SourceHomes, paseo: Map<s
     };
     if (store.insert(record)) inserted++;
   }
-  store.setCursor(key, String(next));
+  cursor.commit();
   return { scanned: lines.length, inserted };
 }
 
@@ -397,26 +464,27 @@ function openbotEngine(provider: string | undefined): Engine {
 /** OpenBot keeps every chat turn with clean text, author and agent name. */
 export function indexOpenBot(store: PromptStore, homes: SourceHomes): ReaderResult {
   if (!existsSync(homes.openbotDb)) return { scanned: 0, inserted: 0, note: "no openbot.db" };
-  const key = "openbot-db";
-  const since = store.getCursor(key) ?? "";
+  const key = "openbot-rowid";
   const db = openDb(homes.openbotDb, { readonly: true });
   let scanned = 0;
   let inserted = 0;
-  let maxSeen = since;
+  let maxSeen = 0;
   try {
+    const since = rowidCursor(store, db, "projection_thread_messages", key);
+    maxSeen = since;
     const rows = db.prepare(
-      `SELECT m.message_id, m.thread_id, m.author, m.item_type, m.created_at, m.message_json, a.agent_json
+      `SELECT m.rowid AS rid, m.message_id, m.thread_id, m.author, m.item_type, m.created_at, m.message_json, a.agent_json
        FROM projection_thread_messages m
        LEFT JOIN projection_threads t ON t.thread_id = m.thread_id
        LEFT JOIN projection_agents a ON a.agent_id = t.agent_id
        WHERE (m.author = 'user' OR (m.author = 'agent' AND m.item_type = 'agent-exchange'))
-         AND m.created_at >= ?
-       ORDER BY m.created_at`
+         AND m.rowid > ?
+       ORDER BY m.rowid`
     ).all(since);
     for (const row of rows) {
       scanned++;
+      maxSeen = Math.max(maxSeen, Number(row["rid"]));
       const createdAt = String(row["created_at"]);
-      if (createdAt > maxSeen) maxSeen = createdAt;
       const message = parseJson(String(row["message_json"]));
       const text = str(message?.["text"]);
       if (!message || !text) continue;
@@ -445,6 +513,6 @@ export function indexOpenBot(store: PromptStore, homes: SourceHomes): ReaderResu
   } finally {
     db.close();
   }
-  if (maxSeen) store.setCursor(key, maxSeen);
+  store.setCursor(key, String(maxSeen));
   return { scanned, inserted };
 }

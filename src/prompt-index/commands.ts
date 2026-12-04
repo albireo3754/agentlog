@@ -8,6 +8,7 @@ import {
   indexGemini,
   indexOpenBot,
   loadPaseoAgents,
+  type PaseoAgent,
   type ReaderResult,
   type SourceHomes,
 } from "./readers.js";
@@ -25,33 +26,43 @@ export interface SourceReport extends ReaderResult {
 export function runIndex(store: PromptStore, options: { sources?: IndexSource[]; homes?: SourceHomes } = {}): SourceReport[] {
   const homes = options.homes ?? defaultHomes();
   const sources = new Set(options.sources?.length ? options.sources : INDEX_SOURCES);
-  const paseo = loadPaseoAgents(homes.paseoHome);
   const reports: SourceReport[] = [];
-  if (store.getCursor("classifier-version") !== String(CLASSIFIER_VERSION)) {
-    const result = transaction(store.db, () => {
-      const changed = store.reclassify();
-      store.setCursor("classifier-version", String(CLASSIFIER_VERSION));
-      return changed;
-    });
-    if (result.updated || result.removed) {
-      reports.push({ source: "reclassify", scanned: result.updated + result.removed, inserted: 0, note: `${result.updated} relabelled, ${result.removed} removed` });
-    }
-  }
-  const run = (source: string, action: () => ReaderResult) => {
+  const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const run = (source: string, action: () => ReaderResult): boolean => {
     try {
       reports.push({ source, ...transaction(store.db, action) });
+      return true;
     } catch (error) {
-      reports.push({ source, scanned: 0, inserted: 0, error: error instanceof Error ? error.message : String(error) });
+      reports.push({ source, scanned: 0, inserted: 0, error: errorText(error) });
+      return false;
     }
   };
+
+  if (store.getCursor("classifier-version") !== String(CLASSIFIER_VERSION)) {
+    run("reclassify", () => {
+      const result = store.reclassify();
+      store.setCursor("classifier-version", String(CLASSIFIER_VERSION));
+      return { scanned: result.updated + result.hidden, inserted: 0, note: `${result.updated} relabelled, ${result.hidden} hidden` };
+    });
+  }
+
+  let paseo = new Map<string, PaseoAgent>();
+  try {
+    paseo = loadPaseoAgents(homes.paseoHome);
+  } catch (error) {
+    reports.push({ source: "paseo-labels", scanned: 0, inserted: 0, note: `skipped: ${errorText(error)}` });
+  }
+
   if (sources.has("claude")) {
     let live = new Set<string>();
-    run("claude", () => {
+    const ok = run("claude", () => {
       const result = indexClaudeSessions(store, homes, paseo);
       live = result.sessions;
       return { scanned: result.scanned, inserted: result.inserted };
     });
-    run("claude-history", () => indexClaudeHistory(store, homes, live));
+    // Without the list of live transcripts, history would duplicate their prompts.
+    if (ok) run("claude-history", () => indexClaudeHistory(store, homes, live, paseo));
+    else reports.push({ source: "claude-history", scanned: 0, inserted: 0, note: "skipped: claude scan failed" });
   }
   if (sources.has("codex")) run("codex", () => indexCodex(store, homes, paseo));
   if (sources.has("gemini")) run("gemini", () => indexGemini(store, homes, paseo));
@@ -131,8 +142,10 @@ export function cmdIndex(opts: IndexCommandOptions): void {
   try {
     const reports = runIndex(store, { sources });
     const stats = store.stats();
+    const failed = reports.some((r) => r.error);
+    if (failed) process.exitCode = 1;
     if (opts.format === "json") {
-      console.log(JSON.stringify({ status: "success", data: { sources: reports, totals: stats } }));
+      console.log(JSON.stringify({ status: failed ? "partial" : "success", data: { sources: reports, totals: stats } }));
       return;
     }
     for (const r of reports) {
@@ -144,7 +157,6 @@ export function cmdIndex(opts: IndexCommandOptions): void {
     for (const s of stats) {
       console.log(`  ${`${s.engine}·${s.launcher}`.padEnd(18)} ${s.kind.padEnd(8)} ${String(s.count).padStart(6)}  ${formatLocal(s.first).slice(0, 10)} → ${formatLocal(s.last).slice(0, 10)}`);
     }
-    if (reports.some((r) => r.error)) process.exitCode = 1;
   } finally {
     store.close();
   }
@@ -178,11 +190,12 @@ export function cmdSearch(terms: string[], opts: SearchCommandOptions): void {
   try {
     const reports = opts.index ? runIndex(store) : [];
     const results = store.search({ terms, via: splitList(opts.via), kinds, cwd: opts.cwd, sinceMs, limit });
+    const warnings = reports.filter((r) => r.error).map((r) => `${r.source} index failed: ${r.error}`);
     if (opts.format === "json") {
-      console.log(JSON.stringify({ status: "success", data: results }));
+      console.log(JSON.stringify({ status: "success", data: results, ...(warnings.length ? { warnings } : {}) }));
       return;
     }
-    for (const r of reports.filter((r) => r.error)) console.error(`warning: ${r.source} index failed: ${r.error}`);
+    for (const warning of warnings) console.error(`warning: ${warning}`);
     if (results.length === 0) {
       console.log("No matching prompts.");
       return;

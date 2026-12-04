@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { classifyText } from "../prompt-index/classify.js";
@@ -262,19 +262,72 @@ describe("runIndex across harnesses", () => {
     expect(store.search({ terms: [], sinceMs: since, limit: 100 }).every((p) => p.ts >= since)).toBe(true);
   });
 
-  it("re-labels stored prompts when the classifier version changes, without re-reading sources", () => {
+  it("re-labels stored prompts when the classifier version changes, without re-reading or deleting", () => {
     runIndex(store, { homes });
     store.insert({ engine: "codex", launcher: "terminal", kind: "human", sessionId: "old", cwd: "/old", ts: 1, text: "<heartbeat>\n tick", origin: "codex-db", sourceKey: "h1" });
     store.insert({ engine: "claude", launcher: "paseo", kind: "human", sessionId: "old", cwd: "/old", ts: 2, text: "<chat-history-summary>x", origin: "claude-jsonl", sourceKey: "h2" });
-    store.insert({ engine: "claude", launcher: "terminal", kind: "agent", sessionId: "old", cwd: "/old", ts: 3, text: "peer says hi", origin: "claude-jsonl", sourceKey: "h3" });
+    store.insert({ engine: "claude", launcher: "terminal", kind: "agent", sessionId: "old", cwd: "/old", ts: 3, text: "/status", origin: "claude-jsonl", sourceKey: "h3" });
     store.setCursor("classifier-version", "1");
     rmSync(homes.claudeHome, { recursive: true, force: true }); // transcripts expired
     const reports = runIndex(store, { homes });
-    expect(reports.find((r) => r.source === "reclassify")?.note).toBe("1 relabelled, 1 removed");
+    expect(reports.find((r) => r.source === "reclassify")?.note).toBe("1 relabelled, 1 hidden");
     const old = store.search({ terms: [], kinds: undefined, limit: 100 }).filter((p) => p.sessionId === "old");
-    expect(old.map((p) => [p.text.slice(0, 11), p.kind])).toEqual([["peer says h", "agent"], ["<heartbeat>", "routine"]]);
+    // peer `/status` keeps its metadata label; the summary is hidden, not deleted
+    expect(old.map((p) => [p.text.slice(0, 11), p.kind])).toEqual([["/status", "agent"], ["<heartbeat>", "routine"]]);
+    expect(store.search({ terms: ["chat-history"], kinds: ["dropped" as never] })).toHaveLength(1);
     expect(store.search({ terms: ["마루가메"] })).toHaveLength(1); // expired transcript still searchable
     expect(runIndex(store, { homes }).some((r) => r.source === "reclassify")).toBe(false);
+  });
+
+  it("keeps Codex prompts whose item ids repeat across threads", () => {
+    const history = openDb(join(homes.codexHome, "thread_history_1.sqlite"));
+    const msg = (text: string) => JSON.stringify({ type: "UserMessage", content: [{ type: "text", text }] });
+    history.prepare("INSERT INTO thread_items VALUES ('thread-tui', 't2', 'i1', 'userMessage', ?, ?)").run(T("2026-12-03T14:00:00Z"), msg("두 번째 턴 같은 item id"));
+    history.close();
+    runIndex(store, { homes });
+    expect(store.search({ terms: [], via: ["codex"], limit: 100 }).map((p) => p.text).sort()).toEqual(["PR 리뷰해", "kafka 발행 flag on/off", "두 번째 턴 같은 item id"].sort());
+  });
+
+  it("reads Codex and OpenBot rows inserted late with older timestamps", () => {
+    runIndex(store, { homes });
+    const history = openDb(join(homes.codexHome, "thread_history_1.sqlite"));
+    history.prepare("INSERT INTO thread_items VALUES ('thread-tui', 't9', 'i9', 'userMessage', ?, ?)")
+      .run(T("2026-08-01T00:00:00Z"), JSON.stringify({ content: [{ type: "text", text: "8월 백필 명령" }] }));
+    history.close();
+    const ob = openDb(homes.openbotDb);
+    ob.prepare("INSERT INTO projection_thread_messages VALUES ('m9', 'th1', 'user', NULL, '2026-11-01T00:00:00.000Z', ?)").run(JSON.stringify({ text: "늦게 들어온 오픈봇 명령", source: "user" }));
+    ob.close();
+    runIndex(store, { homes });
+    expect(store.search({ terms: ["백필"] })).toHaveLength(1);
+    expect(store.search({ terms: ["늦게"] })).toHaveLength(1);
+  });
+
+  it("recovers history prompts added after a session was indexed, once its transcript expired", () => {
+    runIndex(store, { homes });
+    rmSync(join(homes.claudeHome, "projects"), { recursive: true, force: true });
+    appendFileSync(join(homes.claudeHome, "history.jsonl"), [
+      { display: "마루가메우동 이미지 고쳐봐", timestamp: T("2026-12-04T01:00:02Z"), project: "/work/blog", sessionId: "live-1" },
+      { display: "만료 직전 추가 명령 [Pasted text #1]", pastedContents: { 1: { contentHash: "abc123" } }, timestamp: T("2026-12-04T05:00:00Z"), project: "/work/blog", sessionId: "live-1" },
+      { display: "paseo 세션 명령", timestamp: T("2026-12-04T05:01:00Z"), project: "/work", sessionId: "paseo-1" },
+    ].map((l) => JSON.stringify(l)).join("\n") + "\n");
+    mkdirSync(join(homes.claudeHome, "paste-cache"), { recursive: true });
+    writeFileSync(join(homes.claudeHome, "paste-cache", "abc123.txt"), "캐시에 남은 붙여넣기");
+    runIndex(store, { homes });
+    expect(store.search({ terms: ["마루가메"] })).toHaveLength(1); // not duplicated
+    expect(store.search({ terms: ["캐시에"] }).map((p) => p.text)).toEqual(["만료 직전 추가 명령 캐시에 남은 붙여넣기"]);
+    expect(store.search({ terms: ["paseo 세션"] })[0]).toMatchObject({ launcher: "paseo", label: "썸네일 작업" });
+  });
+
+  it("skips Claude history when the transcript scan fails, and survives broken Paseo entries", () => {
+    symlinkSync(join(root, "missing"), join(homes.paseoHome, "agents", "broken"));
+    writeFileSync(join(homes.claudeHome, "projects", "-work-blog", "bad.jsonl"), claudeLine({ sessionId: "bad" }) + "\n");
+    chmodSync(join(homes.claudeHome, "projects", "-work-blog", "bad.jsonl"), 0o000);
+    const reports = runIndex(store, { homes });
+    chmodSync(join(homes.claudeHome, "projects", "-work-blog", "bad.jsonl"), 0o644);
+    expect(reports.find((r) => r.source === "claude")?.error).toBeTruthy();
+    expect(reports.find((r) => r.source === "claude-history")?.note).toBe("skipped: claude scan failed");
+    expect(store.search({ terms: ["옛날"] })).toHaveLength(0);
+    expect(reports.find((r) => r.source === "openbot")?.inserted).toBe(3);
   });
 
   it("finds a prompt by id prefix", () => {

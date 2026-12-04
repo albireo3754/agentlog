@@ -36,7 +36,13 @@ export function openDb(path: string, options: { readonly?: boolean } = {}): Db {
       close: () => db.close(),
     };
   }
-  const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string, opts?: { readOnly?: boolean }) => {
+  let nodeSqlite: unknown;
+  try {
+    nodeSqlite = require("node:sqlite");
+  } catch {
+    throw new Error(`Prompt search needs Bun or Node.js 22.5+ (node:sqlite); this is Node.js ${process.versions.node}`);
+  }
+  const { DatabaseSync } = nodeSqlite as { DatabaseSync: new (path: string, opts?: { readOnly?: boolean }) => {
     exec(sql: string): void;
     prepare(sql: string): { all(...p: unknown[]): unknown[]; get(...p: unknown[]): unknown; run(...p: unknown[]): { changes: number | bigint } };
     close(): void;

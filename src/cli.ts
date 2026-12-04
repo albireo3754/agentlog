@@ -59,6 +59,7 @@ import { uninstallLegacyCodexNotify } from "./hook-providers/codex.js";
 import { resolveHermesConfigTargets } from "./hermes-config.js";
 import { Command } from "commander";
 import { cmdIndex, cmdSearch, cmdShow, type IndexCommandOptions, type SearchCommandOptions } from "./prompt-index/commands.js";
+import { defaultDbPath } from "./prompt-index/store.js";
 
 interface HermesCliOptions {
   hermesProfile?: string[];
@@ -246,7 +247,8 @@ function uninstallClaude(configDirPath: string): void {
   const config = loadConfig();
   if (config?.gitSync) uninstallGitSync(config.vault);
   if (existsSync(configDirPath)) {
-    const retained = ["journal", "prompts.db"].map((name) => join(configDirPath, name)).filter((path) => existsSync(path));
+    const retained = [join(configDirPath, "journal"), join(configDirPath, "prompts.db"), defaultDbPath()]
+      .filter((path, i, all) => all.indexOf(path) === i && existsSync(path));
     if (retained.length > 0) {
       rmSync(join(configDirPath, "config.json"), { force: true });
       for (const path of retained) console.log(`Captured data retained: ${path}`);

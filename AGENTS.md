@@ -221,9 +221,9 @@ Prints one prompt in full. `id` may be a unique prefix. Exits 1 when no prompt o
 
 ### `agentlog index [--source claude,codex,gemini,openbot] [--format text|json]`
 
-Reads each harness's own store read-only and appends new prompts to `~/.agentlog/prompts.db` (`AGENTLOG_PROMPTS_DB` overrides). Claude/agy JSONL files are read from a saved byte offset, Codex and OpenBot from a saved timestamp. Paseo is not a source: its prompts are already in the Claude/Codex/agy logs and are labelled by joining `~/.paseo/agents/**/*.json` session ids. Herdr is labelled from its `<hc …>` relay wrapper. OpenBot-launched Claude/Codex sessions are skipped in favour of `openbot.db`.
+Reads each harness's own store read-only and appends new prompts to `~/.agentlog/prompts.db` (`AGENTLOG_PROMPTS_DB` overrides). Claude/agy JSONL files are read from a saved byte offset (with the file's inode, so a replaced file is re-read), Codex and OpenBot from the source table's rowid — not a timestamp, because rows arrive late with older timestamps. Codex ids use `thread_id:turn_id:item_id` (item ids restart per thread). Paseo is not a source: its prompts are already in the Claude/Codex/agy logs and are labelled by joining `~/.paseo/agents/**/*.json` session ids. Herdr is labelled from its `<hc …>` relay wrapper. OpenBot-launched Claude/Codex sessions are skipped in favour of `openbot.db`.
 
-The database is the only copy of prompts whose Claude transcripts have expired, so text rule changes bump `CLASSIFIER_VERSION` and re-label stored rows instead of rebuilding from sources, and `uninstall` keeps the file.
+The database is the only copy of prompts whose Claude transcripts have expired, so text rule changes bump `CLASSIFIER_VERSION` and re-label rows still marked `human` instead of rebuilding from sources; rows a new rule treats as noise become `dropped` (hidden), never deleted. `uninstall` keeps the file.
 
 ### `agentlog uninstall [-y] [--codex | --all]`
 

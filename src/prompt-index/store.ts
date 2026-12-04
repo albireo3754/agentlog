@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { mkdirSync } from "fs";
 import { dirname, join } from "path";
 import { configDir } from "../config.js";
-import { classifyText, type Engine, type Launcher, type PromptKind } from "./classify.js";
+import { classifyText, type Engine, type Launcher, type PromptKind, type StoredKind } from "./classify.js";
 import { openDb, type Db } from "./sqlite.js";
 
 export interface PromptRecord {
@@ -22,8 +22,9 @@ export interface PromptRecord {
   sourceKey?: string;
 }
 
-export interface StoredPrompt extends PromptRecord {
+export interface StoredPrompt extends Omit<PromptRecord, "kind"> {
   id: string;
+  kind: StoredKind;
 }
 
 const SCHEMA = `
@@ -58,6 +59,7 @@ export function defaultDbPath(): string {
 export function openStore(path = defaultDbPath()): PromptStore {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = openDb(path);
+  db.exec("PRAGMA busy_timeout=5000;"); // concurrent `agentlog search` calls from several agents
   db.exec("PRAGMA journal_mode=WAL;");
   db.exec(SCHEMA);
   return new PromptStore(db);
@@ -114,8 +116,11 @@ export class PromptStore {
     return result.changes > 0;
   }
 
-  hasSession(engine: Engine, sessionId: string, origin: string): boolean {
-    return this.db.prepare("SELECT 1 FROM prompts WHERE engine = ? AND session_id = ? AND origin = ? LIMIT 1").get(engine, sessionId, origin) !== undefined;
+  /** Same prompt already stored from another origin: same text, or sent within 10 seconds. */
+  hasNearbyPrompt(engine: Engine, sessionId: string, origin: string, ts: number, text: string): boolean {
+    return this.db.prepare(
+      "SELECT 1 FROM prompts WHERE engine = ? AND session_id = ? AND origin = ? AND (text = ? OR ts BETWEEN ? AND ?) LIMIT 1"
+    ).get(engine, sessionId, origin, text, ts - 10_000, ts + 10_000) !== undefined;
   }
 
   getCursor(key: string): string | undefined {
@@ -127,33 +132,31 @@ export class PromptStore {
   }
 
   /**
-   * Re-apply text rules to stored prompts. Rows are never re-read from source logs, because
-   * Claude transcripts expire and this database may be the only copy left.
-   * Text rules only add labels: a stored non-human kind from metadata (peer, automation) is kept.
+   * Re-apply text rules to stored prompts. Rows are never re-read from source logs or deleted,
+   * because Claude transcripts expire and this database may be the only copy left.
+   * Only rows still labelled `human` are relabelled: other kinds came from source metadata
+   * (peer messages, automations, OpenBot routines) or from an earlier rule. Noise is hidden as
+   * `dropped`.
    */
-  reclassify(): { updated: number; removed: number } {
+  reclassify(): { updated: number; hidden: number } {
     let updated = 0;
-    let removed = 0;
-    const rows = this.db.prepare("SELECT id, kind, launcher, text FROM prompts").all();
-    const del = this.db.prepare("DELETE FROM prompts WHERE id = ?");
+    let hidden = 0;
+    const rows = this.db.prepare("SELECT id, launcher, text FROM prompts WHERE kind = 'human'").all();
     const upd = this.db.prepare("UPDATE prompts SET kind = ?, launcher = ? WHERE id = ?");
     for (const row of rows) {
-      const kind = String(row["kind"]);
-      if (kind === "command") continue; // stored text is already the extracted command
       const classified = classifyText(String(row["text"]));
       if (!classified) {
-        del.run(row["id"]);
-        removed++; // count calls: Bun's `changes` also counts FTS trigger writes
+        upd.run("dropped", row["launcher"], row["id"]);
+        hidden++; // count calls: Bun's `changes` also counts FTS trigger writes
         continue;
       }
-      const nextKind = classified.kind === "human" ? kind : classified.kind;
-      const nextLauncher = classified.launcher ?? String(row["launcher"]);
-      if (nextKind !== kind || nextLauncher !== row["launcher"]) {
-        upd.run(nextKind, nextLauncher, row["id"]);
+      const launcher = classified.launcher ?? String(row["launcher"]);
+      if (classified.kind !== "human" || launcher !== row["launcher"]) {
+        upd.run(classified.kind, launcher, row["id"]);
         updated++;
       }
     }
-    return { updated, removed };
+    return { updated, hidden };
   }
 
   search(options: SearchOptions): StoredPrompt[] {
@@ -176,6 +179,8 @@ export class PromptStore {
     if (options.kinds && options.kinds.length > 0) {
       where.push(`p.kind IN (${options.kinds.map(() => "?").join(", ")})`);
       params.push(...options.kinds);
+    } else {
+      where.push("p.kind != 'dropped'");
     }
     if (options.cwd) {
       where.push("p.cwd LIKE ? ESCAPE '\\'");
@@ -218,7 +223,7 @@ function toStored(row: Record<string, unknown>): StoredPrompt {
     id: String(row["id"]),
     engine: row["engine"] as Engine,
     launcher: row["launcher"] as Launcher,
-    kind: row["kind"] as PromptKind,
+    kind: row["kind"] as StoredKind,
     sessionId: String(row["session_id"]),
     cwd: String(row["cwd"]),
     label: row["label"] == null ? undefined : String(row["label"]),

@@ -13,13 +13,15 @@ export type Launcher = "terminal" | "paseo" | "herdr" | "openbot" | "desktop" | 
  * routine: scheduled/automatic prompt.
  */
 export type PromptKind = "human" | "command" | "agent" | "routine";
+/** Stored rows a later rule classifies as noise; hidden from search, never deleted. */
+export type StoredKind = PromptKind | "dropped";
 
 export const ENGINES: readonly Engine[] = ["claude", "codex", "gemini"];
 export const LAUNCHERS: readonly Launcher[] = ["terminal", "paseo", "herdr", "openbot", "desktop", "sdk"];
 export const KINDS: readonly PromptKind[] = ["human", "command", "agent", "routine"];
 
 /** Bump when the rules below change so stored prompts are re-labelled on the next index. */
-export const CLASSIFIER_VERSION = 2;
+export const CLASSIFIER_VERSION = 3;
 
 export interface Classified {
   kind: PromptKind;
