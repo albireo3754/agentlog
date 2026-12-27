@@ -135,8 +135,7 @@ non-interrupting.
 
 ## Backward compatibility
 
-The legacy `agentlog codex-notify` command and notify parser may remain for
-users who already have an old Codex `notify` command configured. New install,
-doctor, and uninstall behavior should be hook-based. Legacy notify forwarding is
-not part of the hook spec and must not be used as evidence that the latest Codex
-integration is installed.
+The legacy `agentlog codex-notify` command has been removed. If an old Codex
+`notify` entry still calls it, run `agentlog init --codex`: it registers the hook
+and removes the entry, or restores the command it had replaced. Uninstall does
+the same cleanup.

@@ -23,6 +23,21 @@ describe("prettyPrompt", () => {
     expect(prettyPrompt("<task-notification><task-id>bkezw</task-id></task-notification>")).toBeNull();
   });
 
+  it("skips agent messages", () => {
+    expect(prettyPrompt('<agent-message from="a143f1ca3888910ec">\nline one\n\nline two\n</agent-message>')).toBeNull();
+  });
+
+  it("skips <hc> terminal notices, including several in one prompt", () => {
+    expect(prettyPrompt("<hc>t1x8 worker is blocked (auth). See: hc read t1x8</hc>")).toBeNull();
+    expect(prettyPrompt("<hc>t1 exited (exit 1).</hc>\n<hc>t2 exited (exit 1).</hc>")).toBeNull();
+  });
+
+  it("keeps text the user typed around an automatic message", () => {
+    expect(prettyPrompt("<hc>t1 exited (exit 1).</hc>\nwhy did it stop?")).toContain("why did it stop?");
+    expect(prettyPrompt('<agent-message from="a1">done</agent-message>\nwhat is this?')).toContain("what is this?");
+    expect(prettyPrompt("what does <hc> mean?")).toContain("what does");
+  });
+
   it("skips skill injections", () => {
     expect(prettyPrompt("Base directory for this skill: /Users/pray/.claude/skills")).toBeNull();
   });

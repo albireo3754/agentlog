@@ -207,7 +207,6 @@ Current CLI:
 | `agentlog version` | Print AgentLog version. In `dev` builds, also shows channel and commit |
 | `agentlog uninstall [-y] [--codex\|--hermes\|--all]` | `default`: Remove Claude hook + config, `--codex`: Remove Codex hook and legacy notify metadata, `--hermes`: remove AgentLog's Hermes hook from configured profiles and clear metadata, `--all`: remove all AgentLog-owned integration state |
 | `agentlog hook` | Invoked automatically by Claude Code or Codex (not for direct use) |
-| `agentlog codex-notify` | Legacy handler for older Codex `notify` installs |
 
 ## Multi-device Git sync
 
