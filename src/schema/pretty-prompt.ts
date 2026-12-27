@@ -15,6 +15,9 @@ const SKIP_PATTERNS: RegExp[] = [
   /^<command-name>/,
   /^<command-message>/,
   /^<task-notification>/,
+  // Agent-to-agent reports and terminal notices. Match the whole prompt so text typed after one is kept.
+  /^<agent-message(?:\s[^>]*)?>[\s\S]*<\/agent-message>$/,
+  /^<hc>[\s\S]*<\/hc>$/,
   /^Base directory for this skill:/,
   /^This session is being continued from a previous conversation/,
   /^# \w.+ — /,

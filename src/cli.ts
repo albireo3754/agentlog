@@ -9,7 +9,6 @@
  *                                   — remove Claude, Codex, Hermes, or all metadata
  *   agentlog detect                   — list detected Obsidian vaults
  *   agentlog hook                     — invoked by Claude Code UserPromptSubmit hook
- *   agentlog codex-notify             — legacy Codex notify handler
  */
 
 import { existsSync, rmSync } from "fs";
@@ -635,11 +634,6 @@ async function cmdHook(_source: "claude" | "codex" | "hermes" = "claude"): Promi
   await import("./hook.js");
 }
 
-async function cmdCodexNotify(outputFile: string | undefined): Promise<void> {
-  const { runCodexNotify } = await import("./codex-notify.js");
-  await runCodexNotify(outputFile);
-}
-
 async function cmdCodexDebug(prompt: string[]): Promise<void> {
   const text = prompt.join(" ").trim();
   if (!text) {
@@ -941,12 +935,6 @@ const SCHEMA_DATA = {
       ],
     },
     {
-      name: "codex-notify",
-      description: "Run legacy notify handler (called by old Codex notify on agent-turn-complete)",
-      arguments: [{ name: "output-file", description: "Output file path", required: false }],
-      options: [],
-    },
-    {
       name: "schema",
       description: "List all commands with their options and descriptions",
       arguments: [{ name: "command", description: "Command name to show schema for", required: false }],
@@ -1119,13 +1107,6 @@ program
   .option("--source <source>", "Source to record: claude, codex, or hermes", "claude")
   .action(async (opts: { source: "claude" | "codex" | "hermes" }) => {
     await cmdHook(opts.source);
-  });
-
-program
-  .command("codex-notify [output-file]")
-  .description("Run legacy notify handler (called by old Codex notify on agent-turn-complete)")
-  .action(async (outputFile: string | undefined) => {
-    await cmdCodexNotify(outputFile);
   });
 
 program

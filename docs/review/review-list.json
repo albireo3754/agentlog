@@ -370,15 +370,15 @@
       "checks": [
         {
           "type": "anyContentRegex",
-          "paths": ["src/codex-notify.ts"],
-          "pattern": "runCodexNotify[\\s\\S]*ENGLISHASK_GUARD_ENV[\\s\\S]*readStdin",
-          "message": "Check `AGENTLOG_ENGLISHASK_EVAL` at the start of the notify entry point before reading stdin or forwarding."
+          "paths": ["src/hook.ts"],
+          "pattern": "async function main[\\s\\S]*ENGLISHASK_GUARD_ENV[\\s\\S]*readStdin",
+          "message": "Check `AGENTLOG_ENGLISHASK_EVAL` at the start of the hook entry point before reading stdin."
         },
         {
           "type": "anyContentRegex",
           "paths": ["src/__tests__/**/*.ts"],
           "pattern": "guarded evaluator child turns|without a notify argument|AGENTLOG_ENGLISHASK_EVAL",
-          "message": "Test that guarded evaluator child notify turns create no note, no forwarded notify, and no stdin wait."
+          "message": "Test that guarded evaluator child turns create no note and no stdin wait."
         }
       ]
     },
@@ -393,7 +393,7 @@
       "checks": [
         {
           "type": "noneContentRegex",
-          "paths": ["src/codex-notify.ts"],
+          "paths": ["src/hook.ts"],
           "pattern": "const\\s+prompt\\s*=\\s*prettyPrompt\\([^)]*\\)[\\s\\S]*evaluateEnglishAsk\\(config,\\s*prompt\\s*,",
           "message": "Pass the raw parsed prompt to EnglishAsk; reserve `prettyPrompt(...)` for Daily Note display."
         },

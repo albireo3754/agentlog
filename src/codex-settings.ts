@@ -94,54 +94,6 @@ export function hasAgentlogCodexNotify(toml: string): boolean {
   return inspectCodexNotifyState(toml).kind === "registered";
 }
 
-export function installCodexNotify(
-  toml: string,
-  currentRestore: string[] | null = null
-): CodexNotifyMutationResult {
-  const lines = toml === "" ? [] : toml.split("\n");
-  const search = topLevelNotifySearch(lines);
-
-  if (search.kind === "missing") {
-    const nextLines = [formatNotifyCommand(AGENTLOG_CODEX_NOTIFY_COMMAND), ...lines].filter(
-      (line, index, all) => !(line === "" && index === all.length - 1)
-    );
-    return {
-      toml: `${nextLines.join("\n")}\n`,
-      restoreNotify: currentRestore,
-      changed: true,
-    };
-  }
-
-  if (search.kind === "unsupported") {
-    throw new Error(search.reason);
-  }
-
-  let parsed: string[];
-  try {
-    parsed = parseSingleLineNotify(search.line);
-  } catch (err) {
-    throw err instanceof Error ? err : new Error(String(err));
-  }
-
-  const alreadyRegistered =
-    parsed.length === AGENTLOG_CODEX_NOTIFY_COMMAND.length &&
-    parsed.every((part, i) => part === AGENTLOG_CODEX_NOTIFY_COMMAND[i]);
-  if (alreadyRegistered) {
-    return {
-      toml,
-      restoreNotify: currentRestore,
-      changed: false,
-    };
-  }
-
-  lines[search.index] = formatNotifyCommand(AGENTLOG_CODEX_NOTIFY_COMMAND);
-  return {
-    toml: `${lines.join("\n")}${toml.endsWith("\n") || lines.length === 0 ? "" : "\n"}`,
-    restoreNotify: parsed,
-    changed: true,
-  };
-}
-
 export function uninstallCodexNotify(
   toml: string,
   restoreNotify: string[] | null
@@ -183,17 +135,6 @@ function writeCodexConfigToml(toml: string, backup: boolean): void {
   writeFileSync(CODEX_CONFIG_PATH, toml, "utf-8");
 }
 
-export function registerCodexNotify(
-  currentRestore: string[] | null = null
-): CodexNotifyMutationResult {
-  const current = readCodexConfigToml();
-  const result = installCodexNotify(current, currentRestore);
-  if (result.changed) {
-    writeCodexConfigToml(result.toml, true);
-  }
-  return result;
-}
-
 export function unregisterCodexNotify(
   restoreNotify: string[] | null
 ): CodexNotifyMutationResult {
@@ -203,14 +144,6 @@ export function unregisterCodexNotify(
     writeCodexConfigToml(result.toml, true);
   }
   return result;
-}
-
-export function isCodexNotifyRegistered(): boolean {
-  return hasAgentlogCodexNotify(readCodexConfigToml());
-}
-
-export function codexNotifyConfigExists(): boolean {
-  return existsSync(CODEX_CONFIG_PATH);
 }
 
 export function readCodexNotifyState(): CodexNotifyState {

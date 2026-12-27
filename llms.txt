@@ -60,7 +60,6 @@ agentlog version
     Print version. Dev builds also show channel and commit.
 
 agentlog hook         (internal — called by Claude Code, not by users)
-agentlog codex-notify (internal — called by Codex, not by users)
 ```
 
 ## Configuration

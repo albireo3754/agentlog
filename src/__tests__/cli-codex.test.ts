@@ -152,6 +152,29 @@ describe("cli codex commands", () => {
     expect(config.claudeHookInstalled).toBeUndefined();
   });
 
+  it("init --codex replaces a legacy notify entry with the command it had wrapped", async () => {
+    const vault = join(tmpHome, "Obsidian");
+    const cfgDir = join(tmpHome, ".agentlog");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+    mkdirSync(join(tmpHome, ".codex"), { recursive: true });
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(join(tmpHome, ".codex", "config.toml"), 'notify = ["agentlog", "codex-notify"]\n', "utf-8");
+    writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ vault, codexNotifyRestore: ["node", "/tmp/previous.js"] }), "utf-8");
+
+    const { stdout, exitCode } = await runCli(["init", "--codex", vault], {
+      HOME: tmpHome,
+      AGENTLOG_CONFIG_DIR: cfgDir,
+      PATH: makeFakeCodexPath(tmpHome),
+    });
+
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("Legacy Codex notify restored");
+    const toml = readFileSync(join(tmpHome, ".codex", "config.toml"), "utf-8");
+    expect(toml).toContain('notify = ["node", "/tmp/previous.js"]');
+    expect(toml).not.toContain("codex-notify");
+    expect(JSON.parse(readFileSync(join(cfgDir, "config.json"), "utf-8")).codexNotifyRestore).toBeUndefined();
+  });
+
   it("init --codex preserves existing Codex hooks and records hook metadata", async () => {
     const vault = join(tmpHome, "Obsidian");
     const cfgDir = join(tmpHome, ".agentlog");
@@ -445,287 +468,6 @@ describe("cli codex commands", () => {
     expect(config.hermesProfiles).toEqual(["default", "alpha", "beta"]);
   });
 
-  it("codex-notify writes a Daily Note entry and forwards the saved notify command", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    const marker = join(tmpHome, "forwarded.txt");
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        codexNotifyRestore: ["sh", "-lc", `printf forwarded > '${marker}'`],
-      }),
-      "utf-8"
-    );
-
-    const raw = fixture("codex-notify-single.json");
-    const { exitCode } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-    });
-
-    expect(exitCode).toBe(0);
-    expect(readFileSync(findPlainNotePath(vault), "utf-8")).toContain("Reply with exactly: OK");
-    expect(existsSync(marker)).toBe(true);
-  });
-
-  it("codex-notify still writes the note when the forwarded notify command fails", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        codexNotifyRestore: ["sh", "-lc", "exit 42"],
-      }),
-      "utf-8"
-    );
-
-    const raw = fixture("codex-notify-single.json");
-    const { exitCode } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-    });
-
-    expect(exitCode).toBe(0);
-    expect(readFileSync(findPlainNotePath(vault), "utf-8")).toContain("Reply with exactly: OK");
-  });
-
-  it("codex-notify skips noise prompts but still forwards the saved notify command", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    const marker = join(tmpHome, "forwarded-noise.txt");
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        codexNotifyRestore: ["sh", "-lc", `printf forwarded > '${marker}'`],
-      }),
-      "utf-8"
-    );
-
-    const raw = JSON.stringify({
-      type: "agent-turn-complete",
-      "thread-id": "thread-noise-123",
-      cwd: "/Users/pray/work/js/agentlog",
-      "input-messages": ["<task-notification>"],
-    });
-    const { exitCode } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-    });
-
-    expect(exitCode).toBe(0);
-    expect(readdirSync(vault).some((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))).toBe(false);
-    expect(existsSync(marker)).toBe(true);
-  });
-
-  it("codex-notify appends EnglishAsk feedback when enabled", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    const evaluator = makeFakeEnglishAskEvaluator(tmpHome);
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        englishAsk: {
-          enabled: true,
-          mode: "log-only",
-          evaluatorCommand: evaluator.command,
-        },
-      }),
-      "utf-8"
-    );
-
-    const raw = fixture("codex-notify-single.json");
-    const { exitCode, stderr } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-    });
-
-    const content = readFileSync(findPlainNotePath(vault), "utf-8");
-    expect(exitCode).toBe(0);
-    expect(stderr).toBe("");
-    expect(content).toContain("Reply with exactly: OK");
-    expect(content).toContain("## EnglishAsk");
-    expect(content).toContain("- score: 3/5");
-    expect(readFileSync(evaluator.inputPath, "utf-8")).toContain("User prompt:\nReply with exactly: OK");
-    expect(readFileSync(evaluator.inputPath, "utf-8")).toContain("assistant: OK");
-  });
-
-  it("codex-notify evaluates the raw prompt to EnglishAsk while logging a pretty prompt", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    const evaluator = makeFakeEnglishAskEvaluator(tmpHome);
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        englishAsk: {
-          enabled: true,
-          mode: "log-only",
-          evaluatorCommand: evaluator.command,
-        },
-      }),
-      "utf-8"
-    );
-
-    const raw = JSON.stringify({
-      type: "agent-turn-complete",
-      "thread-id": "thread-raw-prompt",
-      cwd: "/Users/pray/Obsidian",
-      "input-messages": ["Line one\nLine two\nLine three"],
-    });
-    const { exitCode, stderr } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-    });
-
-    const content = readFileSync(findPlainNotePath(vault), "utf-8");
-    const evaluatorInput = readFileSync(evaluator.inputPath, "utf-8");
-    expect(exitCode).toBe(0);
-    expect(stderr).toBe("");
-    expect(content).toContain("Line one (+1 lines) Line three");
-    expect(evaluatorInput).toContain("User prompt:\nLine one\nLine two\nLine three");
-  });
-
-  it("codex-notify skips guarded evaluator child turns without forwarding", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    const marker = join(tmpHome, "forwarded-guarded.txt");
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        codexNotifyRestore: ["sh", "-lc", `printf forwarded > '${marker}'`],
-        englishAsk: {
-          enabled: true,
-        },
-      }),
-      "utf-8"
-    );
-
-    const raw = fixture("codex-notify-single.json");
-    const { exitCode, stderr } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-      AGENTLOG_ENGLISHASK_EVAL: "1",
-    });
-
-    expect(exitCode).toBe(0);
-    expect(stderr).toBe("");
-    expect(readdirSync(vault).some((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))).toBe(false);
-    expect(existsSync(marker)).toBe(false);
-  });
-
-  it("codex-notify exits immediately for guarded child turns without a notify argument", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        englishAsk: {
-          enabled: true,
-        },
-      }),
-      "utf-8"
-    );
-
-    const { exitCode, stderr } = await runCli(["codex-notify"], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-      AGENTLOG_ENGLISHASK_EVAL: "1",
-    });
-
-    expect(exitCode).toBe(0);
-    expect(stderr).toBe("");
-    expect(readdirSync(vault).some((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))).toBe(false);
-  });
-
-  it("codex-notify still writes the note when EnglishAsk evaluator fails", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        englishAsk: {
-          enabled: true,
-          evaluatorCommand: ["sh", "-lc", "exit 42"],
-        },
-      }),
-      "utf-8"
-    );
-
-    const raw = fixture("codex-notify-single.json");
-    const { exitCode } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-    });
-
-    const content = readFileSync(findPlainNotePath(vault), "utf-8");
-    expect(exitCode).toBe(0);
-    expect(content).toContain("Reply with exactly: OK");
-    expect(content).not.toContain("## EnglishAsk");
-  });
-
-  it("codex-notify keeps EnglishAsk append failures silent", async () => {
-    const vault = join(tmpHome, "notes");
-    const cfgDir = join(tmpHome, ".agentlog");
-    const evaluator = makeReadonlyNoteEnglishAskEvaluator(tmpHome, vault);
-    mkdirSync(vault, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(
-      join(cfgDir, "config.json"),
-      JSON.stringify({
-        vault,
-        plain: true,
-        englishAsk: {
-          enabled: true,
-          evaluatorCommand: evaluator.command,
-        },
-      }),
-      "utf-8"
-    );
-
-    const raw = fixture("codex-notify-single.json");
-    const { exitCode, stderr } = await runCli(["codex-notify", raw], {
-      HOME: tmpHome,
-      AGENTLOG_CONFIG_DIR: cfgDir,
-    });
-
-    const content = readFileSync(findPlainNotePath(vault), "utf-8");
-    expect(exitCode).toBe(0);
-    expect(stderr).toBe("");
-    expect(content).toContain("Reply with exactly: OK");
-    expect(content).not.toContain("## EnglishAsk");
-  });
-
   it("agentlog hook --source codex writes a Codex-sourced Daily Note entry", async () => {
     const vault = join(tmpHome, "notes");
     const cfgDir = join(tmpHome, ".agentlog");
@@ -803,6 +545,66 @@ describe("cli codex commands", () => {
     expect(content).toContain("- session: [[codex_019cb123-ac48-7d22-b5bf-195ee34699af]]");
     expect(content).toContain("- score: 3/5");
     expect(readFileSync(evaluator.inputPath, "utf-8")).toContain("User prompt:\nReply with exactly: OK");
+  });
+
+  async function runCodexHookWithEvaluator(prompt: string, evaluatorCommand: string[]) {
+    const vault = join(tmpHome, "notes");
+    const cfgDir = join(tmpHome, ".agentlog");
+    mkdirSync(vault, { recursive: true });
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(
+      join(cfgDir, "config.json"),
+      JSON.stringify({ vault, plain: true, englishAsk: { enabled: true, mode: "log-only", evaluatorCommand } }),
+      "utf-8"
+    );
+    const payload = { ...JSON.parse(fixture("codex-hook-user-prompt-submit.json")), prompt };
+    const proc = Bun.spawn(["bun", "run", CLI_PATH, "hook", "--source", "codex"], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, HOME: tmpHome, AGENTLOG_CONFIG_DIR: cfgDir },
+    });
+    proc.stdin.write(JSON.stringify(payload));
+    proc.stdin.end();
+    const stderr = await new Response(proc.stderr).text();
+    return { vault, exitCode: await proc.exited, stderr };
+  }
+
+  it("agentlog hook passes the raw prompt to EnglishAsk while logging the display prompt", async () => {
+    const evaluator = makeFakeEnglishAskEvaluator(tmpHome);
+    const { vault, exitCode } = await runCodexHookWithEvaluator("Line one\nLine two\nLine three", evaluator.command);
+
+    expect(exitCode).toBe(0);
+    expect(readFileSync(findPlainNotePath(vault), "utf-8")).toContain("Line one (+1 lines) Line three");
+    expect(readFileSync(evaluator.inputPath, "utf-8")).toContain("User prompt:\nLine one\nLine two\nLine three");
+  });
+
+  it("agentlog hook still writes the note when the EnglishAsk evaluator fails", async () => {
+    const { vault, exitCode } = await runCodexHookWithEvaluator("Reply with exactly: OK", ["sh", "-lc", "exit 42"]);
+
+    const content = readFileSync(findPlainNotePath(vault), "utf-8");
+    expect(exitCode).toBe(0);
+    expect(content).toContain("Reply with exactly: OK");
+    expect(content).not.toContain("## EnglishAsk");
+  });
+
+  it("agentlog hook keeps EnglishAsk append failures silent", async () => {
+    const evaluator = makeReadonlyNoteEnglishAskEvaluator(tmpHome, join(tmpHome, "notes"));
+    const { vault, exitCode, stderr } = await runCodexHookWithEvaluator("Reply with exactly: OK", evaluator.command);
+
+    const content = readFileSync(findPlainNotePath(vault), "utf-8");
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe("");
+    expect(content).toContain("Reply with exactly: OK");
+    expect(content).not.toContain("## EnglishAsk");
+  });
+
+  it("agentlog hook writes nothing for agent messages and <hc> notices", async () => {
+    for (const prompt of ['<agent-message from="a1">\nreport\n</agent-message>', "<hc>t1 exited (exit 1).</hc>"]) {
+      const { vault, exitCode } = await runCodexHookWithEvaluator(prompt, ["sh", "-lc", "exit 42"]);
+      expect(exitCode).toBe(0);
+      expect(() => findPlainNotePath(vault)).toThrow();
+    }
   });
 
   it("agentlog hook --source hermes writes a Hermes-sourced Daily Note entry", async () => {

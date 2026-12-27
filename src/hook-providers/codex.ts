@@ -7,6 +7,7 @@ import {
   type CodexHookMutationResult,
 } from "../codex-hooks.js";
 import { CODEX_CONFIG_PATH, readCodexNotifyState, unregisterCodexNotify } from "../codex-settings.js";
+import { loadConfig } from "../config.js";
 import type { AgentLogConfig } from "../types.js";
 import type { HookProvider } from "./types.js";
 
@@ -33,10 +34,12 @@ export const codexProvider: HookProvider = {
       `Codex hook registered: ${CODEX_HOOKS_PATH}`,
     ];
     if (!result.changed) messages.push("  Existing AgentLog Codex hook left unchanged");
+    // `agentlog codex-notify` no longer exists, so a leftover notify entry would call a missing command.
+    messages.push(...uninstallLegacyCodexNotify(loadConfig()));
     return {
       changed: result.changed,
       messages,
-      configPatch: { codexHookInstalled: true },
+      configPatch: { codexHookInstalled: true, codexNotifyRestore: undefined },
     };
   },
 

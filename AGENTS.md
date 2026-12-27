@@ -239,15 +239,11 @@ Invoked automatically by Claude Code or Codex on `UserPromptSubmit`. Do not call
 
 Reads JSON from stdin, extracts prompt and cwd, and appends an entry to the Daily Note. Use `agentlog hook --source codex` for Codex hook registration. Fails silently — never interrupts the host agent.
 
-### `agentlog codex-notify` (legacy internal)
-
-Legacy handler for older Codex `notify` installs on `agent-turn-complete`. Do not use for new Codex installs.
-
 ## Operational Rules
 
 1. Run `agentlog doctor` before other commands to verify the setup is healthy.
 2. Run `agentlog init` before `agentlog hook` will work. The hook exits silently if config is missing.
-3. Do not call `agentlog hook` or `agentlog codex-notify` manually — they are registered as callbacks. New Codex installs use `agentlog hook --source codex`.
+3. Do not call `agentlog hook` manually — it is registered as a callback. New Codex installs use `agentlog hook --source codex`.
 4. The `agentlog` binary must stay in PATH after `init`, because Claude Code invokes `agentlog hook` by name.
 5. Re-running `agentlog init` is safe — it merges into the existing config.
 6. `--claude` and `--codex` flags are mutually exclusive. Use `--all` for both.
